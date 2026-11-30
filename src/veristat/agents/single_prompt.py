@@ -11,13 +11,15 @@ Executes a 1-shot LLM reasoning pipeline without external tool loops:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
+import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,23 +38,24 @@ from veristat.agents.types import (
 from veristat.data.schema import BenchmarkQuestion, open_readonly
 from veristat.eval.metrics import EvalRecord, build_eval_record, summarize_records
 from veristat.eval.runner import load_questions, load_table_domain_map
+from veristat.llm.cache import SQLiteLLMCache
 from veristat.llm.client_adapter import AdaptiveLLMClient
 from veristat.llm.mock_client import MockLLMClient
 from veristat.llm.vllm_client import VLLMClient, VLLMConfig
 
 # Default concise statistical catalog used when veristat.db is offline
 _FALLBACK_TABLE_CATALOG = """\
-- NG2025_T001: Diện tích, dân số và mật độ dân số phân theo địa phương (Đơn vị: km2, nghìn người, người/km2; Kỳ: 2020-2024; Toàn quốc và 63 tỉnh/thành)
-- NG2025_T017: Dân số trung bình phân theo giới tính và thành thị, nông thôn (Đơn vị: nghìn người; Kỳ: 2020-2024; Toàn quốc và 6 vùng)
-- NG2025_T024: Tỷ suất sinh thô và tỷ suất chết thô phân theo địa phương (Đơn vị: ‰; Kỳ: 2020-2024; 63 tỉnh/thành)
-- NG2025_T035: Lực lượng lao động từ 15 tuổi trở lên phân theo địa phương (Đơn vị: nghìn người; Kỳ: 2020-2024; 63 tỉnh/thành)
-- NG2025_T042: Tỷ lệ thất nghiệp trong độ tuổi lao động phân theo địa phương (Đơn vị: %; Kỳ: 2020-2024; 63 tỉnh/thành)
-- NG2025_T048: Thu nhập bình quân đầu người một tháng phân theo vùng (Đơn vị: nghìn đồng; Kỳ: 2020-2024; 6 vùng kinh tế)
-- NG2025_T056: Số trường học mầm non và phổ thông phân theo địa phương (Đơn vị: trường; Kỳ: 2020-2024; 63 tỉnh/thành)
-- NG2025_T065: Số bác sĩ và giường bệnh phân theo địa phương (Đơn vị: người, giường; Kỳ: 2020-2024; 63 tỉnh/thành)
-- NG2025_T080: Số doanh nghiệp đang hoạt động có kết quả SXKD phân theo địa phương (Đơn vị: doanh nghiệp; Kỳ: 2020-2024; 63 tỉnh/thành)
-- T10_2026_B01: Chỉ số sản xuất công nghiệp (IIP) tháng 10/2026 (Đơn vị: % so với cùng kỳ; Kỳ: 10/2026; Cả nước)
-- T10_2026_B04: Tổng mức bán lẻ hàng hóa và doanh thu dịch vụ tiêu dùng tháng 10/2026 (Đơn vị: nghìn tỷ đồng; Kỳ: 10/2026; Cả nước)
+- NG2025_T015: Dân số và mật độ dân số năm 2025 phân theo địa phương (Đơn vị: nghìn người, người/km2; Kỳ: 2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T017: Dân số trung bình phân theo địa phương (Đơn vị: nghìn người; Kỳ: 2020-2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T020: Dân số thành thị trung bình phân theo địa phương (Đơn vị: nghìn người; Kỳ: 2020-2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T026: Tỷ suất sinh thô phân theo địa phương (Đơn vị: ‰; Kỳ: 2020-2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T046: Lực lượng lao động từ 15 tuổi trở lên phân theo địa phương (Đơn vị: nghìn người; Kỳ: 2020-2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T061: Tỷ lệ thất nghiệp trong độ tuổi lao động phân theo địa phương (Đơn vị: %; Kỳ: 2020-2025; Cả nước, 6 vùng, 63 tỉnh/thành)
+- NG2025_T136: Số doanh nghiệp đang hoạt động có kết quả SXKD phân theo địa phương (Đơn vị: doanh nghiệp; Kỳ: 2020-2024; 63 tỉnh/thành)
+- NG2025_T332: Số trường học, lớp học phổ thông phân theo cấp học và loại hình (Đơn vị: trường, lớp; Kỳ: 2020-2024; Cả nước)
+- NG2025_T366: Số giường bệnh và bác sĩ phân theo địa phương (Đơn vị: giường, người; Kỳ: 2020-2024; 63 tỉnh/thành)
+- B1026_S05: Sản xuất công nghiệp và doanh nghiệp tháng 10/2026 (Đơn vị: %, doanh nghiệp; Kỳ: 10/2026; 34 tỉnh/thành)
+- B1026_S10: Thu ngân sách, đầu tư và kinh tế xã hội tháng 10/2026 (Đơn vị: tỷ đồng, %; Kỳ: 10/2026; 34 tỉnh/thành)
 """
 
 
@@ -277,6 +280,7 @@ def run_batch_single_prompt(
     db_path: Path | str = "data/processed/veristat.db",
     seed: int = 42,
     resume: bool = True,
+    max_workers: int = 1,
 ) -> tuple[dict[str, Any], list[EvalRecord]]:
     """Run batch Single Prompt baseline evaluation over a question set with JSONL checkpointing."""
     out_file = Path(out_path)
@@ -299,36 +303,50 @@ def run_batch_single_prompt(
                 except Exception:
                     pass
 
-    with out_file.open("a", encoding="utf-8") as f:
-        for idx, q in enumerate(questions):
-            if q.question_id in completed_ids:
-                continue
+    pending = [q for q in questions if q.question_id not in completed_ids]
 
-            traj, final_ans = run_single_prompt(
-                q,
-                llm,
-                catalog_context=catalog,
-                seed=seed,
-            )
+    def _run_one(q: BenchmarkQuestion) -> EvalRecord:
+        traj, final_ans = run_single_prompt(
+            q,
+            llm,
+            catalog_context=catalog,
+            seed=seed,
+        )
+        return build_eval_record(
+            q,
+            method="single_prompt",
+            trajectory=traj,
+            predicted_answer=final_ans.answer,
+            table_domain_map=domain_map,
+            prompt_tokens=traj.total_prompt_tokens,
+            completion_tokens=traj.total_completion_tokens,
+            verifier_tokens=0,
+            latency_s=traj.total_latency_s,
+            safety_violation=False,
+        )
 
-            record = build_eval_record(
-                q,
-                method="single_prompt",
-                trajectory=traj,
-                predicted_answer=final_ans.answer,
-                table_domain_map=domain_map,
-                prompt_tokens=traj.total_prompt_tokens,
-                completion_tokens=traj.total_completion_tokens,
-                verifier_tokens=0,
-                latency_s=traj.total_latency_s,
-                safety_violation=False,
-            )
-
-            records.append(record)
-            completed_ids.add(q.question_id)
-
-            f.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
-            f.flush()
+    if pending:
+        write_lock = threading.Lock()
+        with out_file.open("a", encoding="utf-8") as f:
+            if max_workers <= 1:
+                for q in pending:
+                    record = _run_one(q)
+                    records.append(record)
+                    completed_ids.add(q.question_id)
+                    f.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_run_one, q) for q in pending]
+                    for fut in concurrent.futures.as_completed(futures):
+                        record = fut.result()
+                        with write_lock:
+                            records.append(record)
+                            completed_ids.add(record.question_id)
+                            f.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
+                            f.flush()
+                            os.fsync(f.fileno())
 
     summary = summarize_records(records)
     return summary, records
@@ -352,6 +370,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("results/single_prompt_dev.jsonl"))
     parser.add_argument("--vllm-url", type=str, default="http://localhost:8000/v1")
     parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-7B-Instruct")
+    parser.add_argument("--cache-db", type=str, default="data/processed/llm_cache.db")
+    parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument("--mock", action="store_true", help="Use MockLLMClient instead of live vLLM")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -381,7 +401,8 @@ def main() -> None:
             sys.exit(1)
         raw_llm = VLLMClient(config=VLLMConfig(base_url=args.vllm_url, model=args.model))
 
-    adaptive_llm = AdaptiveLLMClient(backend_client=raw_llm, model_name=args.model)
+    cache = SQLiteLLMCache(args.cache_db) if args.cache_db else None
+    adaptive_llm = AdaptiveLLMClient(backend_client=raw_llm, cache=cache, model_name=args.model)
 
     print(f"Running Single Prompt baseline on {len(questions)} questions -> {args.out}...")
     summary, _ = run_batch_single_prompt(
@@ -390,6 +411,7 @@ def main() -> None:
         out_path=args.out,
         db_path=args.db,
         seed=args.seed,
+        max_workers=args.max_workers,
     )
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))

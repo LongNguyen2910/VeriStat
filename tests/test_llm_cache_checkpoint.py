@@ -78,3 +78,32 @@ def test_checkpoint_handles_corrupt_tail_line():
         assert len(completed) == 1
         assert ("v1", "react", "c1", "Q001") in completed
         assert ("v1", "react", "c1", "Q002") not in completed
+
+
+def test_cache_thread_safety_and_metadata_roundtrip():
+    import concurrent.futures
+
+    with tempfile.TemporaryDirectory() as td:
+        db_path = Path(td) / "concurrent_cache.db"
+        cache = SQLiteLLMCache(db_path)
+
+        def _worker(idx: int) -> str:
+            payload = {"model": "Qwen2.5-7B", "idx": idx}
+            key = compute_canonical_cache_key(payload)
+            resp = LLMResponse(
+                text=f"ans-{idx}",
+                prompt_tokens=10,
+                completion_tokens=5,
+                finish_reason="stop",
+                model="Qwen2.5-7B",
+                metadata={"latency": 0.123, "worker": idx},
+            )
+            cache.put(key, resp, payload)
+            hit = cache.get(key)
+            assert hit is not None
+            assert hit.metadata.get("latency") == 0.123
+            return hit.text
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_worker, range(12)))
+        assert results == [f"ans-{i}" for i in range(12)]
