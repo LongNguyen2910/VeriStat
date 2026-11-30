@@ -19,6 +19,15 @@ _WRAPPER_TEMPLATE = """\
 # --- VeriStat Sandbox Runtime Isolation ---
 import sys
 
+# 0. Force UTF-8 stdout/stderr even under python -I -E -s on Windows
+try:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 # 1. Disable network creation at socket level
 try:
     import socket
@@ -42,7 +51,7 @@ class PythonSandbox:
         self,
         timeout_seconds: float = 10.0,
         cpu_time_limit: int = 5,
-        memory_limit_mb: int = 512,
+        memory_limit_mb: int = 2048,
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.cpu_time_limit = cpu_time_limit
@@ -70,8 +79,14 @@ class PythonSandbox:
             wrapped_code = _WRAPPER_TEMPLATE.format(user_code=code)
             script_path.write_text(wrapped_code, encoding="utf-8")
 
-            # Clean environment: preserve minimal system paths on Windows so Python DLLs load
-            clean_env = {}
+            # Clean environment: preserve minimal system paths and cap BLAS threads
+            # so NumPy/SciPy do not exhaust RLIMIT_AS on Linux/Colab.
+            clean_env = {
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "NUMEXPR_NUM_THREADS": "1",
+            }
             if platform.system() == "Windows":
                 for k in ("SYSTEMROOT", "WINDIR", "PATH"):
                     if k in os.environ:
@@ -111,6 +126,8 @@ class PythonSandbox:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=self.timeout_seconds,
                     preexec_fn=preexec_fn,
                 )

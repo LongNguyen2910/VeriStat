@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from veristat.agents.best_of_n import calibrate_verifier_threshold
+from veristat.agents.environment import VeriStatStepEnvironment
 from veristat.agents.types import (
     FinalAnswer,
     LLMResponse,
@@ -33,6 +36,7 @@ from veristat.eval.metrics import (
     EvalRecord,
     bootstrap_ci,
     build_eval_record,
+    build_stratified_subset,
     summarize_records,
 )
 from veristat.eval.runner import (
@@ -45,6 +49,14 @@ from veristat.eval.runner import (
     load_table_domain_map,
     read_jsonl,
 )
+from veristat.llm.base import LLMClient as BaseLLMClient, LLMResponse as BaseLLMResponse
+from veristat.llm.cache import SQLiteLLMCache
+from veristat.llm.client_adapter import AdaptiveLLMClient
+from veristat.llm.vllm_client import VLLMClient, VLLMConfig
+from veristat.tools.base import ToolRegistry
+from veristat.tools.docs_tool import SearchDocsTool
+from veristat.tools.python_tool import RunPythonTool
+from veristat.tools.table_tool import QueryTableTool
 from veristat.verifier.hybrid import HybridVerifier
 from veristat.verifier.tier1_rules import load_valid_table_ids
 
@@ -470,11 +482,283 @@ def run_offline_pool(
     return summary_payload
 
 
+class _MockLiveBackend(BaseLLMClient):
+    """Deterministic local backend for CPU smoke tests of live collection modes."""
+
+    def generate(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.0,
+        seed: int | None = None,
+        max_tokens: int = 1024,
+        tools: list[dict[str, Any]] | None = None,
+        **kwargs: Any,
+    ) -> BaseLLMResponse:
+        full_text = "\n".join(str(m.get("content", "")) for m in messages)
+        last_user = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user = str(m.get("content", ""))
+                break
+
+        if "Chấm 3 tiêu chí" in full_text:
+            text = (
+                '{"table_and_geo": 1.0, "formula": 1.0, "unit_and_type": 1.0, '
+                '"verdict": "yes", "reason": "mock_live"}'
+            )
+        elif "Observation:" not in last_user:
+            text = json.dumps(
+                {
+                    "thought": "Tìm bảng số liệu liên quan.",
+                    "action": "search_docs",
+                    "action_input": {"query": "dân số trung bình"},
+                },
+                ensure_ascii=False,
+            )
+        elif "### 1. Bảng [" in last_user:
+            text = json.dumps(
+                {
+                    "thought": "Truy vấn bảng NG2025_T017.",
+                    "action": "query_table",
+                    "action_input": {
+                        "sql": "SELECT nam, gia_tri FROM stat_ng2025_t017 WHERE geo_level='country' LIMIT 2"
+                    },
+                },
+                ensure_ascii=False,
+            )
+        elif "Metadata đơn vị:" in last_user:
+            text = json.dumps(
+                {
+                    "thought": "Tính kết quả bằng Python.",
+                    "action": "run_python",
+                    "action_input": {"code": "print(100.0)"},
+                },
+                ensure_ascii=False,
+            )
+        else:
+            text = json.dumps(
+                {
+                    "thought": "Đưa ra đáp án cuối.",
+                    "action": "finish",
+                    "action_input": {
+                        "answer": 100.0,
+                        "unit": "%",
+                        "cited_tables": ["NG2025_T017"],
+                        "computation_code": "print(100.0)",
+                    },
+                },
+                ensure_ascii=False,
+            )
+        return BaseLLMResponse(
+            text=text,
+            prompt_tokens=60,
+            completion_tokens=24,
+            finish_reason="stop",
+            model="mock-live-qwen-7b",
+            metadata={"latency": 0.01},
+        )
+
+
+def _check_vllm_server(base_url: str, timeout: float = 3.0) -> bool:
+    try:
+        url = f"{base_url.rstrip('/')}/models"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status in (200, 404, 405)
+    except Exception:
+        return False
+
+
+def _build_live_env_and_verifier(
+    db_path: Path,
+    *,
+    vllm_url: str,
+    model: str,
+    cache_db: str | None,
+    mock_live: bool = False,
+) -> tuple[VeriStatStepEnvironment, HybridVerifier]:
+    registry = ToolRegistry()
+    registry.register(QueryTableTool(db_path=db_path))
+    registry.register(SearchDocsTool(db_path=db_path))
+    registry.register(RunPythonTool())
+
+    if mock_live:
+        backend: BaseLLMClient = _MockLiveBackend()
+    else:
+        if not _check_vllm_server(vllm_url):
+            raise RuntimeError(
+                f"Cannot reach vLLM server at {vllm_url}. "
+                "Start vLLM first or pass --mock-live for a CPU smoke test."
+            )
+        backend = VLLMClient(config=VLLMConfig(base_url=vllm_url, model=model))
+
+    cache = SQLiteLLMCache(cache_db) if cache_db else None
+    adaptive_llm = AdaptiveLLMClient(backend_client=backend, cache=cache, model_name=model)
+    env = VeriStatStepEnvironment(llm=adaptive_llm, tools=registry)
+    verifier = HybridVerifier.from_db(llm=adaptive_llm, db_path=db_path)
+    return env, verifier
+
+
+def run_collect_pool_mode(
+    db_path: Path,
+    questions_path: Path,
+    pool_out: Path,
+    *,
+    vllm_url: str,
+    model: str,
+    cache_db: str | None,
+    pool_size: int = 12,
+    temperature: float = 0.7,
+    max_steps: int = 8,
+    max_seconds: float = 60.0,
+    max_workers: int = 1,
+    seed: int = 42,
+    mock_live: bool = False,
+) -> dict[str, Any]:
+    """Collect real ReAct trajectory + HybridVerifier pool via vLLM (or --mock-live)."""
+    questions = load_questions(questions_path)
+    env, verifier = _build_live_env_and_verifier(
+        db_path,
+        vllm_url=vllm_url,
+        model=model,
+        cache_db=cache_db,
+        mock_live=mock_live,
+    )
+    processed = collect_trajectory_pool(
+        env,
+        verifier,
+        questions,
+        pool_out,
+        pool_size=pool_size,
+        temperature=temperature,
+        seed=seed,
+        max_steps=max_steps,
+        max_seconds=max_seconds,
+        max_workers=max_workers,
+    )
+    return {
+        "mode": "collect-pool",
+        "n_questions": len(questions),
+        "newly_processed": processed,
+        "pool_out": str(pool_out),
+        "methods": {f"pool_n{pool_size}": {"count": len(questions)}},
+    }
+
+
+def run_calibrate_dev_mode(
+    db_path: Path,
+    dev_questions_path: Path,
+    dev_pool_path: Path,
+    out_dir: Path,
+    *,
+    n_values: Sequence[int] = (3, 5, 8),
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Calibrate HybridVerifier threshold tau and derive matched MCTS token budgets on dev_30."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dev_qs = load_questions(dev_questions_path)
+    domain_map = load_table_domain_map(db_path)
+    trajs_by_q, vers_by_q = load_pool_file(dev_pool_path)
+    cal = calibrate_verifier_threshold(trajs_by_q, vers_by_q, dev_qs, seed=seed)
+    best_tau = float(cal["best_tau"])
+
+    dev_eval = evaluate_from_pool(
+        dev_pool_path,
+        dev_qs,
+        domain_map,
+        seeds=tuple(seed + i for i in range(5)),
+        n_values=n_values,
+        tau=best_tau,
+    )
+    methods = dev_eval["methods"]
+
+    def _mean_tokens(key: str, fallback: int) -> int:
+        m = methods.get(key, {})
+        tok_entry = m.get("avg_total_tokens")
+        val = float(tok_entry["mean"]) if isinstance(tok_entry, dict) else float(tok_entry or 0.0)
+        return max(100, int(round(val))) if val > 0 else fallback
+
+    budgets = {
+        "mcts_low": _mean_tokens("bon_argmax_n3", 2500),
+        "mcts_mid": _mean_tokens("bon_argmax_n5", 4500),
+        "mcts_high": _mean_tokens("bon_argmax_n8", 7500),
+    }
+
+    payload = {
+        "mode": "calibrate-dev",
+        "n_questions": len(dev_qs),
+        "best_tau": best_tau,
+        "calibration": cal,
+        "verifier_diagnostics": dev_eval["verifier_diagnostics"],
+        "recommended_mcts_budgets": budgets,
+        "methods": methods,
+    }
+    (out_dir / "dev_calibration.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return payload
+
+
+def run_collect_mcts_mode(
+    db_path: Path,
+    questions_path: Path,
+    out_jsonl: Path,
+    *,
+    vllm_url: str,
+    model: str,
+    cache_db: str | None,
+    method_name: str = "mcts",
+    max_iterations: int = 12,
+    max_depth: int = 6,
+    branching_factor: int = 2,
+    token_budget: int | None = None,
+    subset_size: int = 0,
+    max_workers: int = 1,
+    seed: int = 42,
+    mock_live: bool = False,
+) -> dict[str, Any]:
+    """Run checkpointed MCTS-UCT evaluation via vLLM (or --mock-live)."""
+    questions = load_questions(questions_path)
+    domain_map = load_table_domain_map(db_path)
+    if subset_size > 0 and subset_size < len(questions):
+        questions = build_stratified_subset(questions, domain_map, n=subset_size, seed=seed)
+
+    env, verifier = _build_live_env_and_verifier(
+        db_path,
+        vllm_url=vllm_url,
+        model=model,
+        cache_db=cache_db,
+        mock_live=mock_live,
+    )
+    processed = collect_mcts_runs(
+        env,
+        verifier,
+        questions,
+        domain_map,
+        out_jsonl,
+        method_name=method_name,
+        max_iterations=max_iterations,
+        max_depth=max_depth,
+        branching_factor=branching_factor,
+        token_budget=token_budget,
+        seed=seed,
+        max_workers=max_workers,
+    )
+    summary, _ = _summarize_single_file_method(out_jsonl, seed=seed)
+    return {
+        "mode": "collect-mcts",
+        "n_questions": len(questions),
+        "newly_processed": processed,
+        "out_jsonl": str(out_jsonl),
+        "methods": {method_name: summary},
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="VeriStat Evaluation Runner (A.4)")
     parser.add_argument(
         "--mode",
-        choices=("mock-demo", "offline-pool"),
+        choices=("mock-demo", "offline-pool", "collect-pool", "calibrate-dev", "collect-mcts"),
         required=True,
     )
     parser.add_argument("--db", type=Path, default=Path("data/processed/veristat.db"))
@@ -494,13 +778,29 @@ def main() -> None:
     parser.add_argument("--tau", type=float, default=0.6)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out-dir", type=Path, default=Path("results/eval"))
+    parser.add_argument("--out-jsonl", type=Path, default=None)
+    parser.add_argument("--vllm-url", type=str, default="http://localhost:8000/v1")
+    parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-7B-Instruct")
+    parser.add_argument("--cache-db", type=str, default="data/processed/llm_cache.db")
+    parser.add_argument("--pool-size", type=int, default=12)
+    parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument("--max-seconds", type=float, default=60.0)
+    parser.add_argument("--max-workers", type=int, default=1)
+    parser.add_argument("--mcts-label", type=str, default="mcts")
+    parser.add_argument("--max-iterations", type=int, default=12)
+    parser.add_argument("--max-depth", type=int, default=6)
+    parser.add_argument("--branching-factor", type=int, default=2)
+    parser.add_argument("--token-budget", type=int, default=None)
+    parser.add_argument("--subset-size", type=int, default=0)
+    parser.add_argument("--mock-live", action="store_true")
     args = parser.parse_args()
 
     if args.mode == "mock-demo":
         summary = run_mock_demo(
             args.db, args.questions, args.out_dir, seed=args.seed
         )
-    else:
+    elif args.mode == "offline-pool":
         if args.pool is None:
             parser.error("--pool is required in offline-pool mode")
         summary = run_offline_pool(
@@ -514,6 +814,54 @@ def main() -> None:
             mcts_specs=args.mcts,
             tau=args.tau,
             seed=args.seed,
+        )
+    elif args.mode == "collect-pool":
+        pool_out = args.pool or (args.out_dir / "pool.jsonl")
+        summary = run_collect_pool_mode(
+            args.db,
+            args.questions,
+            pool_out,
+            vllm_url=args.vllm_url,
+            model=args.model,
+            cache_db=args.cache_db or None,
+            pool_size=args.pool_size,
+            temperature=args.temperature,
+            max_steps=args.max_steps,
+            max_seconds=args.max_seconds,
+            max_workers=args.max_workers,
+            seed=args.seed,
+            mock_live=args.mock_live,
+        )
+    elif args.mode == "calibrate-dev":
+        dev_qs = args.dev_questions or args.questions
+        dev_pool = args.dev_pool or args.pool
+        if dev_pool is None:
+            parser.error("--dev-pool or --pool is required in calibrate-dev mode")
+        summary = run_calibrate_dev_mode(
+            args.db,
+            dev_qs,
+            dev_pool,
+            args.out_dir,
+            seed=args.seed,
+        )
+    else:  # collect-mcts
+        out_jsonl = args.out_jsonl or (args.out_dir / f"{args.mcts_label}.jsonl")
+        summary = run_collect_mcts_mode(
+            args.db,
+            args.questions,
+            out_jsonl,
+            vllm_url=args.vllm_url,
+            model=args.model,
+            cache_db=args.cache_db or None,
+            method_name=args.mcts_label,
+            max_iterations=args.max_iterations,
+            max_depth=args.max_depth,
+            branching_factor=args.branching_factor,
+            token_budget=args.token_budget,
+            subset_size=args.subset_size,
+            max_workers=args.max_workers,
+            seed=args.seed,
+            mock_live=args.mock_live,
         )
     print(
         json.dumps(

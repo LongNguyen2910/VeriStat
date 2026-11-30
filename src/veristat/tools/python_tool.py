@@ -33,7 +33,7 @@ class RunPythonTool(BaseTool):
         self,
         timeout_seconds: float = 10.0,
         cpu_time_limit: int = 5,
-        memory_limit_mb: int = 512,
+        memory_limit_mb: int = 2048,
     ) -> None:
         self.sandbox = PythonSandbox(
             timeout_seconds=timeout_seconds,

@@ -77,3 +77,16 @@ except Exception as e:
     res = tool.execute(code=code)
     assert res.success is False
     assert res.error_type == "AST_FORBIDDEN"
+
+
+def test_sandbox_executes_numpy_calculation():
+    tool = RunPythonTool()
+    code = """
+import numpy as np
+arr = np.array([100.0, 110.0, 121.0])
+cagr = ((arr[-1] / arr[0]) ** (1.0 / 2) - 1.0) * 100.0
+print(f"{cagr:.2f}")
+"""
+    res = tool.execute(code=code)
+    assert res.success is True, res.error
+    assert res.output == "10.00"
