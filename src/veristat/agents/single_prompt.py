@@ -69,10 +69,12 @@ def build_catalog_context(db_path: Path | str | None = None) -> str:
 
     try:
         conn = open_readonly(path)
-        rows = conn.execute(
-            "SELECT table_id, title, unit, reporting_period, scope FROM tables_catalog ORDER BY table_id"
-        ).fetchall()
-        conn.close()
+        try:
+            rows = conn.execute(
+                "SELECT table_id, title, unit, reporting_period, scope FROM tables_catalog ORDER BY table_id"
+            ).fetchall()
+        finally:
+            conn.close()
         if not rows:
             return _FALLBACK_TABLE_CATALOG
 
@@ -146,7 +148,8 @@ def parse_single_prompt_response(raw_text: str) -> FinalAnswer:
         fa = parsed_action.final_answer
         raw_ans = fa.get("answer") if "answer" in fa else fa.get("value")
         unit = str(fa.get("unit", ""))
-        cited = tuple(str(t) for t in fa.get("cited_tables", []))
+        raw_cited = fa.get("cited_tables", [])
+        cited = tuple(str(t) for t in raw_cited) if isinstance(raw_cited, (list, tuple)) else ()
         code = str(fa.get("computation_code", ""))
         return FinalAnswer(
             answer=_normalize_final_answer_value(raw_ans),
@@ -186,7 +189,7 @@ def parse_single_prompt_response(raw_text: str) -> FinalAnswer:
             pass
 
     # 3. Fallback: regex search for numeric value or entity
-    num_match = re.search(r"\b[-+]?\d+(?:\.\d+)?\b", cleaned)
+    num_match = re.search(r"(?<![\w.])[-+]?\d+(?:\.\d+)?\b", cleaned)
     if num_match:
         val = float(num_match.group(0))
         return FinalAnswer(
