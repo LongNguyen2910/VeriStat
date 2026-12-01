@@ -323,3 +323,60 @@ def test_build_messages_does_not_leak_format_error_sentinel(tmp_path: Path) -> N
     assert len(assistant_msgs) == 1
     assert "_format_error" not in assistant_msgs[0]
     assert "Not JSON" in assistant_msgs[0]
+
+
+def test_build_messages_caps_total_prompt_chars(tmp_path: Path) -> None:
+    from veristat.agents.environment import _MAX_TOTAL_PROMPT_CHARS
+    from veristat.agents.types import ReActStep, StepObservation
+
+    env, _ = _build_test_env(tmp_path)
+    q = BenchmarkQuestion(
+        question_id="CAP_01",
+        question="Tính tăng trưởng dân số cả nước?",
+        split="dev",
+        category="growth",
+        difficulty="easy",
+        answer_type="number",
+        ground_truth=1.0,
+        unit="%",
+        required_table_ids=["NG2025_T017"],
+        reference_code="print(1.0)",
+        uses_admin_mapping=False,
+    )
+    huge_obs = "Số liệu tỉnh thành Việt Nam năm 2024: " + ("abc " * 1250)
+    history = tuple(
+        ReActStep(
+            i,
+            ToolAction(f"Bước {i}", "query_table", {"sql": "SELECT 1"}, "", 10, 10, 0.01),
+            StepObservation(output=huge_obs, ok=True),
+        )
+        for i in range(1, 8)
+    )
+    msgs = env._build_messages(q, history)
+    total_chars = sum(len(m["content"]) for m in msgs)
+    assert total_chars <= _MAX_TOTAL_PROMPT_CHARS + 500
+
+
+def test_run_react_gracefully_stops_on_context_length_400(tmp_path: Path) -> None:
+    class _OverflowLLM:
+        def generate(self, messages, *, temperature=0.0, max_tokens=512, seed=None, logprobs=False):
+            raise RuntimeError("VLLMClient fatal HTTP error 400: maximum context length is 8192")
+
+    registry = ToolRegistry()
+    registry.register(RunPythonTool())
+    env = VeriStatStepEnvironment(llm=_OverflowLLM(), tools=registry)  # type: ignore[arg-type]
+    q = BenchmarkQuestion(
+        question_id="OVF_01",
+        question="Dân số?",
+        split="dev",
+        category="growth",
+        difficulty="easy",
+        answer_type="number",
+        ground_truth=1.0,
+        unit="%",
+        required_table_ids=["NG2025_T017"],
+        reference_code="print(1.0)",
+        uses_admin_mapping=False,
+    )
+    traj = env.run_react(q, max_steps=4, seed=42)
+    assert traj.terminated_reason == "token_budget"

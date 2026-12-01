@@ -84,7 +84,7 @@ def build_tier2_messages(
     question: BenchmarkQuestion,
     trajectory: Trajectory,
     *,
-    max_obs_chars: int = 1200,
+    max_obs_chars: int = 600,
 ) -> list[dict[str, str]]:
     """Build rubric prompt messages for Tier-2 LLM verification."""
     step_lines: list[str] = []
@@ -102,19 +102,21 @@ def build_tier2_messages(
             f"- Bước {step.step_idx} [{act.tool_name}] args={args_str} -> obs={obs_str}"
         )
 
+    steps_summary = _truncate_text("\n".join(step_lines), 4500)
+
     final = trajectory.final
     final_ans = final.answer if final is not None else None
     final_unit = final.unit if final is not None else ""
     cited = list(final.cited_tables) if final is not None else []
-    comp_code = final.computation_code if final is not None else ""
+    comp_code = _truncate_text(final.computation_code, 1500) if final is not None and final.computation_code else "(trống)"
 
     user_prompt = (
         f"Câu hỏi: {question.question}\n"
         f"Kiểu đáp án kỳ vọng: {question.answer_type} | Đơn vị kỳ vọng: {question.unit}\n"
         f"Các bảng đã trích dẫn: {cited}\n"
         f"Đáp án cuối: {final_ans!r} | Đơn vị trả về: {final_unit!r}\n"
-        f"Mã tính toán:\n{comp_code or '(trống)'}\n\n"
-        f"Tóm tắt các bước thực thi:\n" + "\n".join(step_lines) + "\n\n"
+        f"Mã tính toán:\n{comp_code}\n\n"
+        f"Tóm tắt các bước thực thi:\n{steps_summary}\n\n"
         "Chấm 3 tiêu chí theo thang {0, 0.5, 1}:\n"
         "1. table_and_geo (0.4): đúng bảng chỉ tiêu, đúng năm/kỳ, lọc đúng geo_level và xử lý đúng ánh xạ 63<->34 tỉnh nếu cần.\n"
         "2. formula (0.4): đúng công thức thống kê (tăng trưởng, CAGR, tỷ trọng, xếp hạng, tương quan).\n"
@@ -233,13 +235,28 @@ def verify_tier2(
 ) -> Tier2Result:
     """Run Tier-2 LLM-as-a-Verifier rubric check on a Tier-1-passing trajectory."""
     messages = build_tier2_messages(question, trajectory)
-    response = llm.generate(
-        messages,
-        temperature=0.0,
-        max_tokens=max_tokens,
-        seed=seed,
-        logprobs=use_logprobs,
-    )
+    try:
+        response = llm.generate(
+            messages,
+            temperature=0.0,
+            max_tokens=max_tokens,
+            seed=seed,
+            logprobs=use_logprobs,
+        )
+    except RuntimeError as exc:
+        return Tier2Result(
+            score=0.5,
+            table_and_geo=0.5,
+            formula=0.5,
+            unit_and_type=0.5,
+            verdict="unknown",
+            reason=f"llm_error_fallback: {str(exc)[:120]}",
+            parse_fallback=True,
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_s=0.0,
+            raw_text="",
+        )
     t_geo, formula, u_type, verdict, reason, parse_fallback = parse_tier2_response(
         response.text
     )

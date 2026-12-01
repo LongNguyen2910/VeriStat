@@ -31,15 +31,18 @@ from veristat.data.schema import BenchmarkQuestion
 from veristat.tools.base import ToolRegistry
 
 
-_MAX_HISTORY_OBS_CHARS = 3500
+_MAX_HISTORY_OBS_CHARS = 2200
+_MAX_TOTAL_PROMPT_CHARS = 10500
 _TABLE_ID_RE = re.compile(r"\b(NG\d{4}_T\d+|B\d{4}_S\d+|T\d{2}(?:_\d{4}_B\d+)?)\b", re.IGNORECASE)
 
 
 def _truncate_obs_text(text: str, max_chars: int = _MAX_HISTORY_OBS_CHARS) -> str:
     if len(text) <= max_chars:
         return text
-    head = max_chars - 320
-    tail = 240
+    if max_chars <= 80:
+        return text[:max_chars]
+    tail = min(180, max(30, max_chars // 4))
+    head = max(20, max_chars - tail - 36)
     return text[:head] + "\n... [đã rút gọn quan sát] ...\n" + text[-tail:]
 
 
@@ -122,6 +125,42 @@ class VeriStatStepEnvironment:
             obs_text = _truncate_obs_text(obs_raw if isinstance(obs_raw, str) else str(obs_raw))
             messages.append({"role": "user", "content": f"Observation: {obs_text}"})
 
+        # Enforce total prompt character budget so Vietnamese text stays safely within T4 8192-token limit
+        def _total_chars(msgs: list[dict[str, str]]) -> int:
+            return sum(len(m.get("content", "")) for m in msgs)
+
+        # Indices of observation messages (user turns at index 3, 5, ..., leaving system[0] and question[1])
+        obs_indices = [i for i in range(3, len(messages), 2)]
+        asst_indices = [i for i in range(2, len(messages), 2)]
+
+        # Phase 1: compress older observations (preserve most recent obs last)
+        for cap in (600, 280):
+            if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                break
+            for idx in obs_indices[:-1]:
+                messages[idx]["content"] = "Observation: " + _truncate_obs_text(
+                    messages[idx]["content"].removeprefix("Observation: "), cap
+                )
+                if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                    break
+
+        # Phase 2: compress older assistant turns if still over budget
+        if _total_chars(messages) > _MAX_TOTAL_PROMPT_CHARS:
+            for idx in asst_indices[:-1]:
+                content = messages[idx]["content"]
+                if len(content) > 400:
+                    messages[idx]["content"] = content[:360] + "... [rút gọn]"
+                if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                    break
+
+        # Phase 3: trim even the latest observation if a giant output pushed total chars over budget
+        if _total_chars(messages) > _MAX_TOTAL_PROMPT_CHARS and obs_indices:
+            last_idx = obs_indices[-1]
+            excess = _total_chars(messages) - _MAX_TOTAL_PROMPT_CHARS
+            cur = messages[last_idx]["content"].removeprefix("Observation: ")
+            target_len = max(160, len(cur) - excess - 20)
+            messages[last_idx]["content"] = "Observation: " + _truncate_obs_text(cur, target_len)
+
         return messages
 
     def propose_actions(
@@ -135,6 +174,9 @@ class VeriStatStepEnvironment:
     ) -> list[ToolAction]:
         """Propose k candidate actions from the current trajectory state."""
         messages = self._build_messages(question, history)
+        total_chars = sum(len(m.get("content", "")) for m in messages)
+        est_tokens = max(1, total_chars // 2)
+        req_max_tokens = min(1024, max(256, 7900 - est_tokens))
         actions: list[ToolAction] = []
 
         for i in range(max(1, k)):
@@ -143,7 +185,7 @@ class VeriStatStepEnvironment:
                 messages,
                 temperature=temperature,
                 seed=step_seed,
-                max_tokens=1024,
+                max_tokens=req_max_tokens,
             )
 
             parsed: AgentAction = parse_agent_action(resp.text)
@@ -448,13 +490,24 @@ class VeriStatStepEnvironment:
 
             # 1. Propose single action with step-indexed seed
             step_seed = (seed + step_idx * 31) if seed is not None else None
-            proposals = self.propose_actions(
-                question,
-                tuple(history),
-                k=1,
-                temperature=temperature,
-                seed=step_seed,
-            )
+            try:
+                proposals = self.propose_actions(
+                    question,
+                    tuple(history),
+                    k=1,
+                    temperature=temperature,
+                    seed=step_seed,
+                )
+            except RuntimeError as exc:
+                msg = str(exc)
+                if (
+                    "maximum context length" in msg
+                    or "input_tokens" in msg
+                    or "HTTP error 400" in msg
+                ):
+                    terminated_reason = "token_budget"
+                    break
+                raise
             if not proposals:
                 terminated_reason = "error"
                 break

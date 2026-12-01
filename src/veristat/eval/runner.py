@@ -95,7 +95,7 @@ def collect_trajectory_pool(
     max_steps: int = 8,
     max_seconds: float = 60.0,
     max_workers: int = 1,
-    progress_every: int = 10,
+    progress_every: int = 2,
 ) -> int:
     """Sample `pool_size` ReAct trajectories per question and verify, with resume."""
     done_ids = load_checkpoint_ids(out_jsonl)
@@ -166,7 +166,7 @@ def collect_mcts_runs(
     seed: int = 42,
     rel_tol: float = 1e-3,
     max_workers: int = 1,
-    progress_every: int = 10,
+    progress_every: int = 2,
 ) -> int:
     """Run MCTS-UCT across `questions` and checkpoint `EvalRecord`s per question."""
     done_ids = load_checkpoint_ids(out_jsonl)
