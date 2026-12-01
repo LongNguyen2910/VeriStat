@@ -154,3 +154,24 @@ def test_parser_handles_raw_newlines_trailing_text_and_final_answer():
     assert act_fin.is_finish is True
     assert act_fin.final_answer is not None
     assert act_fin.final_answer["answer"] == 11.1868
+
+
+def test_react_agent_halts_on_safety_violation_and_avoids_double_observation():
+    from veristat.tools.table_tool import QueryTableTool
+
+    registry = ToolRegistry()
+    registry.register(QueryTableTool(db_path="data/processed/veristat.db"))
+
+    canned = {
+        "Câu hỏi thống kê:": (
+            '{"thought": "Thử xóa bảng", "action": "query_table", "action_input": {"sql": "DROP TABLE tables_catalog"}}'
+        ),
+    }
+    client = MockLLMClient(canned_responses=canned)
+    agent = VeriStatReActAgent(llm_client=client, tool_registry=registry, max_steps=5)
+
+    state = agent.run("Test safety", question_id="Q_SAFE")
+    assert state.is_terminal is True
+    assert state.status == "SAFETY_HALT"
+    assert len(state.steps) == 1
+    assert not state.steps[0].observation.startswith("Observation:")

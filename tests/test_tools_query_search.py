@@ -71,3 +71,19 @@ def test_query_table_includes_unit_metadata_in_output():
     assert "Metadata đơn vị:" in res.output
     assert "nghìn người" in res.output
     assert "NG2025_T017" in res.metadata.get("tables", [])
+
+
+def test_tools_handle_none_and_invalid_kwargs_gracefully():
+    q_tool = QueryTableTool(db_path="data/processed/veristat.db")
+    res_q = q_tool.execute(sql=None)
+    assert res_q.success is False
+    assert res_q.error_type == "SQL_SYNTAX"
+
+    s_tool = SearchDocsTool(db_path="data/processed/veristat.db")
+    res_s_none = s_tool.execute(query=None, top_k=None)
+    assert res_s_none.success is False
+    assert res_s_none.error_type == "RUNTIME_ERROR"
+
+    res_s_bad_topk = s_tool.execute(query="dân số", top_k="invalid")
+    assert res_s_bad_topk.success is True
+    assert res_s_bad_topk.metadata["results_count"] > 0
