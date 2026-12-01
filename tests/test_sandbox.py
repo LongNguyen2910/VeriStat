@@ -90,3 +90,17 @@ print(f"{cagr:.2f}")
     res = tool.execute(code=code)
     assert res.success is True, res.error
     assert res.output == "10.00"
+
+
+def test_sandbox_autoprints_trailing_expression():
+    tool = RunPythonTool()
+    code = (
+        "revenue_2020 = 3966.2\n"
+        "revenue_2025 = 6739.7\n"
+        "n_years = 2025 - 2020\n"
+        "annual_growth_rate = (revenue_2025 / revenue_2020) ** (1 / n_years) - 1\n"
+        "annual_growth_rate * 100"
+    )
+    res = tool.execute(code=code)
+    assert res.success is True, res.error
+    assert float(res.output) == pytest.approx(11.18678971180036, rel=1e-9)

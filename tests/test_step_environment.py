@@ -297,3 +297,29 @@ def test_malformed_output_and_invalid_tool_kwargs_graceful(tmp_path: Path) -> No
     )
     assert obs_bad_args.ok
     assert 15.0 in obs_bad_args.computed_values
+
+
+def test_build_messages_does_not_leak_format_error_sentinel(tmp_path: Path) -> None:
+    from veristat.agents.types import ReActStep
+
+    env, _ = _build_test_env(tmp_path, canned_responses={"Dân số": "Not JSON"})
+    q = BenchmarkQuestion(
+        question_id="HIST_01",
+        question="Dân số?",
+        split="dev",
+        category="growth",
+        difficulty="easy",
+        answer_type="number",
+        ground_truth=1.0,
+        unit="%",
+        required_table_ids=["NG2025_T017"],
+        reference_code="print(1.0)",
+        uses_admin_mapping=False,
+    )
+    action = env.propose_actions(q, (), k=1, temperature=0.0, seed=42)[0]
+    obs = env.execute_action(action)
+    msgs = env._build_messages(q, (ReActStep(1, action, obs),))
+    assistant_msgs = [m["content"] for m in msgs if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert "_format_error" not in assistant_msgs[0]
+    assert "Not JSON" in assistant_msgs[0]

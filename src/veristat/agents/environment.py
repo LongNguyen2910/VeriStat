@@ -103,14 +103,20 @@ class VeriStatStepEnvironment:
         messages.append({"role": "user", "content": user_msg})
 
         for step in history:
-            assistant_content = json.dumps(
-                {
-                    "thought": step.action.thought,
-                    "action": step.action.tool_name,
-                    "action_input": step.action.tool_args,
-                },
-                ensure_ascii=False,
-            )
+            if isinstance(step.action.tool_args, dict) and (
+                "_format_error" in step.action.tool_args
+                or "_unknown_tool" in step.action.tool_args
+            ):
+                assistant_content = step.action.raw_text[:800] or step.action.thought
+            else:
+                assistant_content = json.dumps(
+                    {
+                        "thought": step.action.thought,
+                        "action": step.action.tool_name,
+                        "action_input": step.action.tool_args,
+                    },
+                    ensure_ascii=False,
+                )
             messages.append({"role": "assistant", "content": assistant_content})
             obs_raw = step.observation.output if step.observation else ""
             obs_text = _truncate_obs_text(obs_raw if isinstance(obs_raw, str) else str(obs_raw))
@@ -149,7 +155,11 @@ class VeriStatStepEnvironment:
                 raw_name = parsed.tool_call.tool_name
                 if raw_name in ("search_docs", "query_table", "run_python", "final_answer"):
                     tool_name = raw_name  # type: ignore[assignment]
-                    tool_args = parsed.tool_call.tool_input
+                    tool_args = {
+                        k: v
+                        for k, v in parsed.tool_call.tool_input.items()
+                        if not str(k).startswith("_")
+                    }
                     thought = parsed.tool_call.raw_thought or "Thực thi công cụ phân tích."
                 else:
                     tool_name = "search_docs"
@@ -277,8 +287,16 @@ class VeriStatStepEnvironment:
             elif action.tool_name == "query_table":
                 computed_values.extend(self._extract_table_values(result.output))
 
+        if result.success:
+            if action.tool_name == "run_python" and not str(result.output).strip():
+                obs_out = "(Mã chạy thành công nhưng không in gì ra stdout; hãy dùng print(...) để in đáp số.)"
+            else:
+                obs_out = result.output
+        else:
+            obs_out = f"[{result.error_type or 'ERROR'}] {result.error}"
+
         return StepObservation(
-            output=result.output if result.success else f"[{result.error_type or 'ERROR'}] {result.error}",
+            output=obs_out,
             ok=result.success,
             error=result.error if not result.success else None,
             safety_violation=safety_violation,

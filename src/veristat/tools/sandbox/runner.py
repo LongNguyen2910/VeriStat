@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import platform
 import subprocess
@@ -13,6 +14,52 @@ from typing import Any
 
 from veristat.tools.base import ToolResult
 from veristat.tools.sandbox.ast_guard import check_python_ast
+
+
+def _autoprint_trailing_expr(code: str) -> str:
+    """If the last top-level statement is a bare expression (not print), print its value."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    if not tree.body:
+        return code
+    last_stmt = tree.body[-1]
+    if not isinstance(last_stmt, ast.Expr):
+        return code
+    if (
+        isinstance(last_stmt.value, ast.Call)
+        and isinstance(last_stmt.value.func, ast.Name)
+        and last_stmt.value.func.id == "print"
+    ):
+        return code
+    if not hasattr(last_stmt, "lineno") or not hasattr(last_stmt, "end_lineno"):
+        return code
+    lines = code.splitlines(keepends=True)
+    start_idx = last_stmt.lineno - 1
+    end_idx = last_stmt.end_lineno  # 1-based inclusive -> slice exclusive
+    if start_idx < 0 or end_idx > len(lines):
+        return code
+    expr_block = "".join(lines[start_idx:end_idx])
+    indent = ""
+    first_line = lines[start_idx]
+    for ch in first_line:
+        if ch in (" ", "\t"):
+            indent += ch
+        else:
+            break
+    expr_stripped = expr_block.strip()
+    if not expr_stripped:
+        return code
+    # Strip trailing inline semicolon or newline cleanly; only rewrite top-level non-indented expr
+    if indent:
+        return code
+    replacement = (
+        f"_veristat_last = ({expr_stripped})\n"
+        f"if _veristat_last is not None:\n"
+        f"    print(_veristat_last)\n"
+    )
+    return "".join(lines[:start_idx]) + replacement + "".join(lines[end_idx:])
 
 # Runtime wrapper script template that injects network blocking and safe execution context
 _WRAPPER_TEMPLATE = """\
@@ -71,12 +118,14 @@ class PythonSandbox:
                 metadata={"reason": ast_check.reason},
             )
 
+        effective_code = _autoprint_trailing_expr(code)
+
         # Pillar 2 & 3: Resource Limiting & OS-level Subprocess Isolation
         with tempfile.TemporaryDirectory(prefix="veristat_sandbox_") as temp_dir:
             temp_path = Path(temp_dir)
             script_path = temp_path / "sandbox_exec.py"
 
-            wrapped_code = _WRAPPER_TEMPLATE.format(user_code=code)
+            wrapped_code = _WRAPPER_TEMPLATE.format(user_code=effective_code)
             script_path.write_text(wrapped_code, encoding="utf-8")
 
             # Clean environment: preserve minimal system paths and cap BLAS threads

@@ -168,7 +168,7 @@ def parse_single_prompt_response(raw_text: str) -> FinalAnswer:
 
     if json_candidate:
         try:
-            data = json.loads(json_candidate)
+            data = json.loads(json_candidate, strict=False)
             if isinstance(data, dict):
                 raw_ans = data.get("answer") if "answer" in data else data.get("value")
                 unit = str(data.get("unit", ""))

@@ -140,10 +140,10 @@ def _extract_json_dict(text: str) -> dict[str, Any] | None:
         candidates.append(fence_match.group(1).strip())
     candidates.append(stripped)
 
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(strict=False)
     for cand in candidates:
         try:
-            obj = json.loads(cand)
+            obj = json.loads(cand, strict=False)
             if isinstance(obj, dict):
                 return obj
         except json.JSONDecodeError:
