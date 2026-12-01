@@ -42,7 +42,7 @@ class QueryTableTool(BaseTool):
         self.db_path = Path(db_path)
 
     def execute(self, **kwargs: Any) -> ToolResult:
-        sql = kwargs.get("sql", "").strip()
+        sql = str(kwargs.get("sql") or "").strip()
         if not sql:
             return ToolResult(
                 tool_name=self.name,
@@ -161,11 +161,13 @@ class QueryTableTool(BaseTool):
 
         try:
             conn = open_readonly(self.db_path)
-            cursor = conn.cursor()
-            placeholders = ",".join("?" for _ in table_names)
-            query = f"SELECT table_id, sql_table, unit, scope, title FROM tables_catalog WHERE table_id IN ({placeholders}) OR sql_table IN ({placeholders})"
-            rows = cursor.execute(query, table_names + table_names).fetchall()
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                placeholders = ",".join("?" for _ in table_names)
+                query = f"SELECT table_id, sql_table, unit, scope, title FROM tables_catalog WHERE table_id IN ({placeholders}) OR sql_table IN ({placeholders})"
+                rows = cursor.execute(query, table_names + table_names).fetchall()
+            finally:
+                conn.close()
 
             found_tables = []
             units = {}

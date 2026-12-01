@@ -40,8 +40,12 @@ class SearchDocsTool(BaseTool):
         self.db_path = Path(db_path)
 
     def execute(self, **kwargs: Any) -> ToolResult:
-        query_str = str(kwargs.get("query", "")).strip()
-        top_k = int(kwargs.get("top_k", 5))
+        query_str = str(kwargs.get("query") or "").strip()
+        raw_top_k = kwargs.get("top_k", 5)
+        try:
+            top_k = int(raw_top_k) if raw_top_k is not None else 5
+        except (TypeError, ValueError):
+            top_k = 5
         top_k = max(1, min(top_k, 10))
 
         if not query_str:
