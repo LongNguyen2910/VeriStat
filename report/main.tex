@@ -46,6 +46,7 @@
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{adjustbox}
+\usepackage{graphicx}
 \usepackage{float}
 \usepackage[labelfont=bf,textfont=normalfont,skip=4pt]{caption}
 \usepackage{enumitem}
@@ -90,9 +91,9 @@
 \newcommand{\TenKhoa}{KHOA \ldots\ldots\ldots\ldots\ldots\ldots}
 \newcommand{\TenMonHoc}{BÁO CÁO BÀI TẬP LỚN / ĐỒ ÁN MÔN HỌC}
 \newcommand{\TenDeTai}{VERISTAT (ĐỀ TÀI 18)\\
-Nền tảng Lý thuyết (Phần B), Bài tập (Phần C)\\
-\& Dữ liệu -- Bộ đánh giá (Phần D)}
-\newcommand{\NhomThucHien}{Nhóm 3 --- Phần phụ trách của Sơn}
+Tác tử Phân tích Số liệu Thống kê Kinh tế -- Xã hội\\
+Có Đáp số Kiểm chứng được}
+\newcommand{\NhomThucHien}{Nhóm 3 (Long -- Sơn -- Khoa)}
 \newcommand{\GiangVienHD}{\ldots\ldots\ldots\ldots\ldots\ldots}
 \newcommand{\DiaDiemThoiGian}{Hà Nội, tháng 11 năm 2026}
 
@@ -158,11 +159,17 @@ Nền tảng Lý thuyết (Phần B), Bài tập (Phần C)\\
 % ----------------------------------------------------------------------
 \pagenumbering{arabic}
 
+\input{sections/part_a_react_sandbox}
+\clearpage
+\input{sections/part_a_search_verifier}
+\clearpage
 \input{sections/part_b_theory}
 \clearpage
 \input{sections/part_c_exercises}
 \clearpage
 \input{sections/part_d_data_benchmark}
+\clearpage
+\input{sections/part_d_experiments}
 
 % ----------------------------------------------------------------------
 % TÀI LIỆU THAM KHẢO

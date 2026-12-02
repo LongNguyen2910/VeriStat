@@ -188,4 +188,43 @@ Công thức UCT sử dụng $c = \sqrt{2} \approx 1{,}414214$:
 \subsection{Phân loại Lỗi Tác tử trên 50 Vết Thực thi Thật}
 \label{subsec:c4}
 
-Phần này sẽ được điền sau khi hoàn tất chạy thực nghiệm trên tập kiểm tra \texttt{benchmark\_400} (Giai đoạn 2, Ngày 6--8), lấy mẫu phân tầng 50 vết thực thi bằng \texttt{scripts/prepare\_c4\_traces.py} và gán nhãn mù bởi 2 thành viên theo 6 mã lỗi chuẩn trong \texttt{docs/error\_taxonomy\_guide.md} (mục tiêu đồng thuận Cohen's $\kappa \ge 0{,}75$).
+\paragraph{Thiết kế bảng phân loại lỗi và quy trình gán nhãn.}
+Bám sát yêu cầu Bài tập~C.4 và tài liệu hướng dẫn \texttt{docs/error\_taxonomy\_guide.md}, nhóm xây dựng bảng phân loại gồm \textbf{6 nhãn lỗi nguyên nhân gốc} (\emph{primary root cause}) loại trừ lẫn nhau: khi một vết thực thi xảy ra nhiều lỗi dây chuyền, người gán nhãn chọn \emph{lỗi đầu tiên} làm lệch quỹ đạo suy luận:
+\begin{enumerate}
+  \item \texttt{wrong\_tool}: Chọn sai công cụ hoặc gọi sai bảng/tài liệu không chứa chỉ tiêu cần tìm.
+  \item \texttt{bad\_args\_or\_sql}: Chọn đúng công cụ/bảng nhưng viết sai cú pháp SQL, sai tên cột, quên lọc \texttt{geo\_level='province'}, dùng \texttt{LIMIT} quá nhỏ làm rơi tỉnh hoặc truyền sai tham số công cụ.
+  \item \texttt{infinite\_loop}: Lặp lại cùng một truy vấn/hành động lỗi nhiều lần hoặc chạm giới hạn bước tối đa mà không hội tụ ra đáp án.
+  \item \texttt{number\_hallucination}: Tự bịa số liệu, đọc nhầm số từ kết quả bảng hoặc điền giá trị không tồn tại trong quan sát công cụ.
+  \item \texttt{unit\_or\_admin\_mismatch}: Nhầm đơn vị đo (nghìn người vs.\ người, tỷ vs.\ triệu, \% vs.\ \textperthousand) hoặc sai ánh xạ địa giới $63 \leftrightarrow 34$ tỉnh theo NQ 202/2025/QH15.
+  \item \texttt{wrong\_formula\_or\_logic}: Lấy đúng số liệu, đúng đơn vị và đúng địa giới nhưng áp dụng sai công thức toán/thống kê (ví dụ tính CAGR thay vì tăng trưởng tổng thể) hoặc đảo chiều logic xếp hạng.
+\end{enumerate}
+
+Nhóm sử dụng tập lệnh \texttt{scripts/prepare\_c4\_traces.py} (\texttt{--n 50 --seed 42}) để lấy mẫu phân tầng $50$ vết thực thi sai từ \texttt{results/eval\_final/eval\_traces.jsonl}, phủ đủ $7$ cấu hình suy luận (\texttt{bon\_argmax\_n8}: 9, \texttt{mcts\_high}: 9, \texttt{mcts\_low}: 8, \texttt{mcts\_mid}: 6, \texttt{react\_n1}: 6, \texttt{sc\_n8}: 6, \texttt{single\_prompt}: 6) và $4$ nhóm câu hỏi (\texttt{correlation}: 22, \texttt{growth}: 13, \texttt{share}: 8, \texttt{ranking}: 7). Hai thành viên tiến hành gán nhãn mù độc lập vào tệp \texttt{docs/error\_taxonomy\_50.csv}, sau đó đo độ đồng thuận và hòa giải $9$ trường hợp bất đồng để chốt nhãn cuối (\texttt{final\_label}).
+
+\paragraph{Độ đồng thuận và kết quả phân bố lỗi trên 50 vết.}
+Đánh giá bằng \texttt{scripts/prepare\_c4\_traces.py --evaluate} cho độ đồng thuận thô đạt $\mathbf{82{,}0\%}$ ($41/50$ vết) và hệ số \textbf{Cohen's $\kappa = 0{,}7678$}, vượt ngưỡng mục tiêu $\kappa \ge 0{,}75$ (mức đồng thuận tốt). Bảng~\ref{tab:c4-taxonomy} tổng hợp phân bố $50$ vết sau hòa giải.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Phân bố 6 nhóm lỗi nguyên nhân gốc trên 50 vết thực thi thật (C.4, $\kappa = 0{,}7678$).}
+  \label{tab:c4-taxonomy}
+  \adjustbox{max width=\textwidth}{%
+  \begin{tabular}{llccc}
+    \toprule
+    \textbf{Mã nhãn} & \textbf{Mô tả ngắn} & \textbf{Số lượng} & \textbf{Tỷ lệ (\%)} & \textbf{Ví dụ điển hình quan sát được} \\
+    \midrule
+    \texttt{bad\_args\_or\_sql}        & Sai cú pháp SQL / cột / điều kiện lọc & $22$ & $44{,}0$ & Quên lọc \texttt{geo\_level='province'}, lọc tên không dấu, \texttt{LIMIT 3} \\
+    \texttt{infinite\_loop}          & Lặp truy vấn hoặc hết ngân sách bước  & $8$  & $16{,}0$ & Lặp lại truy vấn lỗi hoặc hết $8$ bước chưa xuất \texttt{FinalAnswer} \\
+    \texttt{wrong\_formula\_or\_logic} & Sai công thức hoặc logic tính toán    & $7$  & $14{,}0$ & Tính CAGR thay cho tăng trưởng tổng thể, xếp hạng theo giá trị tuyệt đối \\
+    \texttt{number\_hallucination}   & Tự bịa số liệu không có trong công cụ & $6$  & $12{,}0$ & \texttt{single\_prompt} bịa số hoặc điền số giả định sau khi SQL rỗng \\
+    \texttt{unit\_or\_admin\_mismatch} & Nhầm đơn vị hoặc sáp nhập $63 \to 34$ tỉnh & $5$ & $10{,}0$ & Nhầm nghìn người vs.\ người, quên gộp tỉnh sau sáp nhập \\
+    \texttt{wrong\_tool}             & Chọn sai công cụ hoặc sai bảng       & $2$  & $4{,}0$  & Gọi \texttt{query\_table()} bên trong \texttt{run\_python}, chọn sai bảng chỉ tiêu \\
+    \midrule
+    \textbf{Tổng cộng}               &                                       & $\mathbf{50}$ & $\mathbf{100{,}0}$ & Đồng thuận thô $41/50$ ($82{,}0\%$); $\kappa = 0{,}7678$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\paragraph{Nhận xét định tính.}
+Lỗi \texttt{bad\_args\_or\_sql} chiếm tỷ trọng áp đảo ($\mathbf{44{,}0\%}$, $22/50$ vết) và là nguyên nhân khởi phát phổ biến nhất ở nhóm câu hỏi \texttt{correlation} ($22$ vết trong mẫu) và câu hỏi có ánh xạ địa giới. Khi truy vấn SQL ban đầu trả về rỗng hoặc lỗi cột, tác tử 7B thường không sửa được điều kiện lọc mà kéo theo phản ứng dây chuyền sang \texttt{number\_hallucination} hoặc \texttt{infinite\_loop}. Ngược lại, tỷ lệ \texttt{wrong\_tool} chỉ chiếm $4{,}0\%$, cho thấy mô hình nắm khá tốt vai trò của bộ ba công cụ nhưng gặp nút thắt ở độ chính xác viết SQL đa bảng và chuẩn hóa tên địa phương.
