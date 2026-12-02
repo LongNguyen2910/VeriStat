@@ -11,8 +11,10 @@
 
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
+\usepackage{array}
 \usepackage{booktabs}
 \usepackage{adjustbox}
+\usepackage{graphicx}
 \usepackage{hyperref}
 
 \newtheorem{theorem}{Định lý}[section]
@@ -20,17 +22,21 @@
 \theoremstyle{remark}
 \newtheorem{remark}[theorem]{Nhận xét}
 
-\title{VeriStat (Đề tài 18) --- Bản xem trước Phần B (Lý thuyết) \& Phần C (Bài tập C.1--C.3)}
+\title{VeriStat (Đề tài 18) --- Tổng hợp Phần phụ trách của Sơn \\ (Phần A.2--A.4, Phần B, Phần C và Phần D.3--D.4)}
 \author{Nhóm 3 --- Phần phụ trách của Sơn}
-\date{25/11/2026}
+\date{02/12/2026}
 
 \begin{document}
 \maketitle
 \tableofcontents
 \newpage
 
+\input{sections/part_a_search_verifier}
+\newpage
 \input{sections/part_b_theory}
 \newpage
 \input{sections/part_c_exercises}
+\newpage
+\input{sections/part_d_experiments}
 
 \end{document}

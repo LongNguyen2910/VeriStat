@@ -1,0 +1,157 @@
+\section{Kết quả Thực nghiệm, Đối chiếu Lý thuyết và Đánh giá An toàn (Phần D.3--D.4)}
+\label{sec:part-d-exp}
+
+Phần này trình bày toàn bộ kết quả thực nghiệm chính thức trên tập kiểm tra độc lập \texttt{benchmark\_400} (400 câu hỏi, tách biệt hoàn toàn với tập hiệu chỉnh \texttt{dev\_30}), đối chiếu trực tiếp với các định lý lý thuyết ở Phần~\ref{sec:part-b}, và đánh giá an toàn thực thi cùng tính minh bạch của hệ thống \textbf{VeriStat}.
+
+% ----------------------------------------------------------------------
+\subsection{D.3.1. Thiết lập Thực nghiệm và Hiệu chỉnh Siêu tham số trên Tập \texttt{dev\_30}}
+\label{subsec:d3-setup-dev}
+
+\paragraph{Môi trường phần cứng và cấu hình suy luận.}
+Toàn bộ thực nghiệm được triển khai trên một tài khoản Google Colab Pro sử dụng GPU \textbf{NVIDIA L4 (24\,GB VRAM)}, phục vụ mô hình ngôn ngữ lớn mã nguồn mở \textbf{\texttt{Qwen/Qwen2.5-7B-Instruct-AWQ}} thông qua máy chủ \textbf{vLLM} với cấu hình lượng tử hóa AWQ (\texttt{--dtype half --quantization awq --max-model-len 12288}), xử lý song song \texttt{MAX\_WORKERS = 20} và giới hạn ngân sách ngữ cảnh lời nhắc ở mức $10{.}500$ ký tự. Để bảo đảm tái lập và tiết kiệm compute units, toàn bộ yêu cầu đều đi qua bộ nhớ đệm \texttt{SQLiteLLMCache} và ghi checkpoint JSONL tức thời.
+
+\paragraph{Hiệu chỉnh tách tập trên \texttt{dev\_30}.}
+Trước khi đụng tới \texttt{benchmark\_400}, mô-đun \texttt{calibrate-dev} đánh giá bể $30 \times 12 = 360$ quỹ đạo trên tập phát triển \texttt{dev\_30} (nhiệt độ lấy mẫu $T = 0{,}7$). Tìm kiếm lưới trên $\tau \in [0{,}10;\; 0{,}95]$ xác định được ngưỡng tối ưu cho Hybrid Verifier là $\tau^\star = 0{,}85$, cho các chỉ số trên \texttt{dev\_30} như sau:
+\begin{itemize}
+  \item Độ nhạy và tỷ lệ dương tính giả của Verifier tại $\tau^\star = 0{,}85$: $\text{TPR}_{\text{dev}} = 84{,}54\%$ ($82/97$), $\text{FPR}_{\text{dev}} = 21{,}29\%$ ($56/263$).
+  \item Độ chính xác Best-of-$n$ trên \texttt{dev\_30}: \texttt{fallback\_accuracy} $= 30{,}00\%$; \texttt{abstain\_accuracy} $= 37{,}50\%$ tại mức độ phủ (\emph{coverage}) $80{,}00\%$.
+  \item Ba mức trần ngân sách token suy ra từ trung bình tổng token của Self-Consistency tại $n \in \{3, 5, 8\}$ trên \texttt{dev\_30} cho MCTS-UCT: \texttt{mcts\_low} $= 42{.}286$, \texttt{mcts\_mid} $= 71{.}086$ và \texttt{mcts\_high} $= 113{.}283$ token.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\subsection{D.3.2. Kết quả So sánh Năm Phương pháp trên \texttt{benchmark\_400}}
+\label{subsec:d3-main-results}
+
+Trên tập kiểm tra \texttt{benchmark\_400}, phương pháp \texttt{single\_prompt} và bể quỹ đạo ReAct dùng chung ($N = 12$, tổng cộng $4{.}800$ quỹ đạo) được thu thập trọn vẹn trên cả 400 câu hỏi, sau đó tái lấy mẫu 5 hạt giống (\texttt{42..46}) để tính trung bình $\pm$ độ lệch chuẩn cho ReAct, SC, SC dừng sớm và Best-of-$n$. Riêng MCTS-UCT được chạy trực tiếp trên tập con phân tầng $n = 80$ câu (phủ đều 4 nhóm phân tích và giữ đủ cả 5 lĩnh vực kể cả \texttt{giao\_duc}) với \texttt{max\_iterations = 8}, \texttt{max\_depth = 6}, hệ số rẽ nhánh $k = 2$, kèm khoảng tin cậy 95\% ước lượng bằng bootstrap $1{.}000$ lần. Kết quả tổng hợp được trình bày ở Bảng~\ref{tab:d3-main} và trực quan hóa ở Hình~\ref{fig:d3-compute-curve}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Kết quả thực nghiệm của 5 phương pháp suy luận trên \texttt{benchmark\_400} (\texttt{Qwen2.5-7B-Instruct-AWQ}, L4 24\,GB). Các phương pháp \texttt{react\_n1}, \texttt{sc\_*}, \texttt{bon\_*} báo cáo trung bình $\pm$ độ lệch chuẩn qua 5 hạt giống trên 400 câu; các biến thể \texttt{mcts\_*} chạy trên tập con phân tầng $n=80$ kèm khoảng tin cậy 95\% bootstrap ($1{.}000$ lần).}
+  \label{tab:d3-main}
+  \small
+  \begin{tabular}{lcccccc}
+    \toprule
+    \textbf{Phương pháp} & \textbf{Số câu} & \textbf{Accuracy (\%)} & \textbf{Answered (\%)} & \textbf{Cit.\ Exact (\%)} & \textbf{Tổng Token} & \textbf{Calls / Safety} \\
+    \midrule
+    \texttt{single\_prompt}         & 400 & $0{,}25$           & $98{,}75$ & $68{,}00$ & $2{.}735$             & $1{,}00$ / $0{,}00\%$ \\
+    \texttt{react\_n1}              & 400 & $22{,}15 \pm 0{,}93$ & $52{,}25$ & $46{,}35$ & $12{.}943 \pm 220$    & $1{,}00$ / $2{,}00\%$ \\
+    \midrule
+    \texttt{sc\_n3}                 & 400 & $28{,}20 \pm 0{,}99$ & $76{,}10$ & $65{,}00$ & $38{.}881 \pm 267$    & $3{,}00$ / $0{,}00\%$ \\
+    \texttt{sc\_early\_n3}          & 400 & $28{,}20 \pm 0{,}99$ & $76{,}10$ & $65{,}00$ & $37{.}201 \pm 385$    & $2{,}83$ / $0{,}00\%$ \\
+    \texttt{bon\_argmax\_n3}        & 400 & $28{,}50 \pm 1{,}35$ & $76{,}30$ & $65{,}75$ & $40{.}425 \pm 254$    & $3{,}00$ / $0{,}80\%$ \\
+    \texttt{bon\_tau\_fallback\_n3} & 400 & $27{,}10 \pm 1{,}65$ & $68{,}75$ & $60{,}55$ & $40{.}425 \pm 254$    & $3{,}00$ / $0{,}75\%$ \\
+    \texttt{bon\_tau\_abstain\_n3}  & 400 & $21{,}80 \pm 1{,}41$ & $56{,}20$ & $50{,}25$ & $40{.}425 \pm 254$    & $3{,}00$ / $0{,}00\%$ \\
+    \midrule
+    \texttt{sc\_n5}                 & 400 & $32{,}15 \pm 0{,}38$ & $82{,}60$ & $69{,}90$ & $64{.}725 \pm 318$    & $5{,}00$ / $0{,}00\%$ \\
+    \texttt{sc\_early\_n5}          & 400 & $32{,}15 \pm 0{,}38$ & $82{,}60$ & $69{,}90$ & $61{.}878 \pm 429$    & $4{,}70$ / $0{,}00\%$ \\
+    \texttt{bon\_argmax\_n5}        & 400 & $30{,}25 \pm 1{,}09$ & $82{,}85$ & $70{,}70$ & $67{.}271 \pm 298$    & $5{,}00$ / $0{,}65\%$ \\
+    \texttt{bon\_tau\_fallback\_n5} & 400 & $28{,}90 \pm 1{,}31$ & $74{,}10$ & $64{,}60$ & $67{.}271 \pm 298$    & $5{,}00$ / $0{,}85\%$ \\
+    \texttt{bon\_tau\_abstain\_n5}  & 400 & $23{,}95 \pm 1{,}11$ & $64{,}20$ & $56{,}55$ & $67{.}271 \pm 298$    & $5{,}00$ / $0{,}00\%$ \\
+    \midrule
+    \texttt{sc\_n8}                 & 400 & $\mathbf{35{,}15 \pm 0{,}58}$ & $87{,}55$ & $\mathbf{74{,}95}$ & $103{.}429 \pm 112$ & $8{,}00$ / $0{,}00\%$ \\
+    \texttt{sc\_early\_n8}          & 400 & $\mathbf{35{,}15 \pm 0{,}58}$ & $87{,}55$ & $\mathbf{74{,}95}$ & $100{.}815 \pm 230$ & $7{,}68$ / $0{,}00\%$ \\
+    \texttt{bon\_argmax\_n8}        & 400 & $30{,}35 \pm 1{,}26$ & $\mathbf{87{,}95}$ & $74{,}55$ & $107{.}509 \pm 100$ & $8{,}00$ / $0{,}25\%$ \\
+    \texttt{bon\_tau\_fallback\_n8} & 400 & $29{,}30 \pm 1{,}64$ & $79{,}30$ & $69{,}30$ & $107{.}509 \pm 100$ & $8{,}00$ / $0{,}60\%$ \\
+    \texttt{bon\_tau\_abstain\_n8}  & 400 & $25{,}35 \pm 1{,}26$ & $70{,}50$ & $61{,}95$ & $107{.}509 \pm 100$ & $8{,}00$ / $0{,}00\%$ \\
+    \midrule
+    \texttt{mcts\_low}              & 80  & $20{,}00$ {\scriptsize $[11{,}25;\, 28{,}78]$} & $47{,}50$ & $38{,}75$ & $34{.}615$ & $7{,}11$ / $2{,}50\%$ \\
+    \texttt{mcts\_mid}              & 80  & $21{,}25$ {\scriptsize $[12{,}50;\, 31{,}25]$} & $56{,}25$ & $45{,}00$ & $39{.}596$ & $7{,}85$ / $5{,}00\%$ \\
+    \texttt{mcts\_high}             & 80  & $21{,}25$ {\scriptsize $[12{,}50;\, 30{,}00]$} & $56{,}25$ & $45{,}00$ & $39{.}965$ & $7{,}90$ / $5{,}00\%$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/fig1_compute_curve}
+  \caption{Đường cong đánh đổi \emph{Accuracy vs.\ Test-Time Compute} giữa các phương pháp trên \texttt{benchmark\_400}. Self-Consistency tăng đều theo $n$ và biến thể dừng sớm B.5 đạt độ chính xác trùng khít với chi phí token thấp hơn.}
+  \label{fig:d3-compute-curve}
+\end{figure}
+
+Từ Bảng~\ref{tab:d3-main} và Hình~\ref{fig:d3-compute-curve}, có thể rút ra bốn nhận xét chính:
+\begin{enumerate}
+  \item \textbf{Sự sụp đổ của \texttt{single\_prompt} so với tác tử dùng công cụ:} Dù đạt tỷ lệ trả lời gần tuyệt đối ($98{,}75\%$) và trích dẫn đúng mã bảng ở mức $68{,}00\%$, \texttt{single\_prompt} chỉ đạt độ chính xác $\mathbf{0{,}25\%}$ ($1/400$ câu) do không được phép truy vấn số liệu thực từ \texttt{veristat.db} và buộc phải suy đoán số học từ ký ức tham số. Ngược lại, chỉ với một quỹ đạo ReAct đơn (\texttt{react\_n1}), độ chính xác tăng gần $89\times$ lên $\mathbf{22{,}15 \pm 0{,}93\%}$.
+  \item \textbf{Mở rộng ngân sách suy luận mang lại bước nhảy rõ rệt cho Self-Consistency:} Khi tăng $n$ từ $1 \to 3 \to 5 \to 8$, \texttt{sc} cải thiện đều đặn từ $22{,}15\% \to 28{,}20\% \to 32{,}15\% \to \mathbf{35{,}15 \pm 0{,}58\%}$ ($+13{,}00$ điểm phần trăm so với \texttt{react\_n1}), đồng thời nâng \texttt{answered\_rate} từ $52{,}25\%$ lên $87{,}55\%$ và \texttt{citation\_exact\_rate} từ $46{,}35\%$ lên $74{,}95\%$.
+  \item \textbf{Kiểm chứng thực nghiệm Định lý~B.5 (Dừng sớm không mất độ chính xác):} Tại cả ba mốc $n \in \{3, 5, 8\}$, \texttt{sc\_early} đạt độ chính xác, \texttt{answered\_rate} và \texttt{citation\_exact\_rate} \emph{giống hệt tuyệt đối} so với \texttt{sc} đầy đủ ($28{,}20\%$, $32{,}15\%$, $35{,}15\%$), nhưng tiết kiệm được $0{,}17$, $0{,}30$ và $0{,}32$ quỹ đạo mỗi câu, giảm tương ứng $\mathbf{4{,}32\%}$, $\mathbf{4{,}40\%}$ và $\mathbf{2{,}53\%}$ tổng số token tiêu thụ. Tỷ lệ tiết kiệm thực tế khiêm tốn hơn kịch bản lý tưởng $p = 0{,}6$ trong Bài tập~C.1 là hệ quả trực tiếp của nền $p_{\text{react}} = 22{,}15\%$ còn thấp và tỷ lệ câu chưa xuất đáp án khiến đa số ít sớm hình thành cụm đa số tuyệt đối.
+  \item \textbf{Best-of-$n$ chạm ngưỡng bão hòa sớm:} \texttt{bon\_argmax\_n3} đạt $28{,}50\%$, nhỉnh nhẹ hơn \texttt{sc\_n3} ($28{,}20\%$), nhưng bắt đầu chững lại ở $n=5$ ($30{,}25\%$) và $n=8$ ($30{,}35\%$), bị \texttt{sc\_n8} vượt $+4{,}80$ điểm\% với chi phí token thấp hơn ($103{.}429$ so với $107{.}509$ token do BoN tốn thêm chi phí gọi LLM Verifier Tầng~2).
+\end{enumerate}
+
+% ----------------------------------------------------------------------
+\subsection{D.3.3. Phân rã Hiệu năng theo Nhóm Câu hỏi, Độ khó và Ánh xạ Địa giới}
+\label{subsec:d3-breakdown}
+
+Bảng~\ref{tab:d3-breakdown} và Hình~\ref{fig:d3-breakdown} cho thấy sự phân hóa sâu sắc giữa các nhóm câu hỏi phân tích và mức độ phụ thuộc vào ánh xạ hành chính.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Độ chính xác (\%) phân rã theo nhóm câu hỏi, độ khó và yêu cầu ánh xạ địa giới (\texttt{admin\_mapping}) của các phương pháp đại diện.}
+  \label{tab:d3-breakdown}
+  \scriptsize
+  \begin{tabular}{lcccc|ccc|cc}
+    \toprule
+    \textbf{Phương pháp} & \textbf{Tăng trưởng} & \textbf{Tỷ trọng} & \textbf{Xếp hạng} & \textbf{Tương quan} & \textbf{Dễ} & \textbf{TB} & \textbf{Khó} & \textbf{Không map} & \textbf{Có map} \\
+    \midrule
+    \texttt{single\_prompt}  & $0{,}00$ & $0{,}00$ & $1{,}00$ & $0{,}00$ & $0{,}83$ & $0{,}00$ & $0{,}00$ & $0{,}34$ & $0{,}00$ \\
+    \texttt{react\_n1}       & $13{,}80$ & $28{,}80$ & $46{,}00$ & $0{,}00$ & $34{,}83$ & $27{,}04$ & $2{,}54$ & $30{,}34$ & $0{,}00$ \\
+    \texttt{sc\_n8}          & $\mathbf{26{,}60}$ & $\mathbf{53{,}80}$ & $\mathbf{60{,}20}$ & $0{,}00$ & $\mathbf{51{,}50}$ & $\mathbf{43{,}70}$ & $\mathbf{6{,}78}$ & $\mathbf{48{,}08}$ & $0{,}19$ \\
+    \texttt{bon\_argmax\_n8} & $22{,}60$ & $44{,}00$ & $54{,}80$ & $0{,}00$ & $47{,}83$ & $35{,}19$ & $5{,}93$ & $41{,}58$ & $0{,}00$ \\
+    \texttt{mcts\_high}      & $15{,}00$ & $10{,}00$ & $55{,}00$ & $\mathbf{5{,}00}$ & $33{,}33$ & $24{,}24$ & $4{,}35$ & $27{,}59$ & $\mathbf{4{,}55}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/fig2_breakdown}
+  \caption{Phân rã độ chính xác của năm cấu hình đại diện (\texttt{Single Prompt}, \texttt{ReAct (n=1)}, \texttt{SC (n=5)}, \texttt{BoN (n=5)}, \texttt{MCTS\_MID}) theo độ khó (trái) và nhóm câu hỏi phân tích (phải).}
+  \label{fig:d3-breakdown}
+\end{figure}
+
+Hai điểm nghẽn đặc thù của mô hình 7B lượng tử hóa AWQ lộ rõ qua phân rã:
+\begin{itemize}
+  \item \textbf{Nhóm \emph{Tương quan} (\texttt{correlation}) và câu hỏi \emph{Khó} (\texttt{hard}):} Trên toàn bộ $400$ câu kiểm tra, cả \texttt{react\_n1}, \texttt{sc\_n8} lẫn \texttt{bon\_argmax\_n8} đều đạt $0{,}00\%$ ở nhóm \texttt{correlation} ($100$ câu), trong khi nhóm \texttt{ranking} và \texttt{share} đạt tới $60{,}20\%$ và $53{,}80\%$ với \texttt{sc\_n8}. Nguyên nhân chính nằm ở việc câu hỏi tương quan yêu cầu ghép \texttt{JOIN} hai bảng thống kê trên đủ 63 tỉnh và truyền trọn dãy số qua sandbox Python để tính hệ số Pearson; tác tử 7B thường mắc lỗi SQL (\texttt{JOIN} thiếu khóa \texttt{dia\_phuong}, quên lọc \texttt{geo\_level='province'}) hoặc chạm giới hạn 200 dòng khiến Python chỉ nhận mẫu rút gọn.
+  \item \textbf{Ánh xạ sáp nhập địa giới hành chính (\texttt{uses\_admin\_mapping}, $108$ câu):} Trên $292$ câu không yêu cầu ánh xạ địa giới, \texttt{sc\_n8} đạt $\mathbf{48{,}08\%}$. Ngược lại, trên $108$ câu đòi hỏi quy đổi $63 \to 34$ tỉnh theo Nghị quyết 202/2025/QH15 hoặc ánh xạ vùng kinh tế, \texttt{react\_n1} và \texttt{bon\_argmax\_n8} đạt $0{,}00\%$, \texttt{sc\_n8} chỉ đạt $0{,}19\%$. Chỉ duy nhất \texttt{mcts\_high} đạt $4{,}55\%$ nhờ khả năng thử nhiều nhánh \texttt{search\_docs} khác nhau để tìm bảng quy đổi.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\subsection{D.3.4. Đối chiếu Thực nghiệm với Lý thuyết Phần B và Phân tích MCTS-UCT}
+\label{subsec:d3-theory-vs-emp}
+
+Hình~\ref{fig:d3-theory-emp} đối chiếu trực tiếp các đường cong dự báo từ Định lý~B.2, B.3 và B.5 với số liệu quan sát được trên \texttt{benchmark\_400}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/fig3_theory_vs_empirical}
+  \caption{Đối chiếu giữa lý thuyết Phần~B và kết quả thực nghiệm: (trái) đường cong đa số B.2 vs.\ thực nghiệm SC; (giữa) đường cong Best-of-$n$ B.3 với $\text{TPR}=73{,}04\%, \text{FPR}=24{,}78\%$ và trần tiệm cận; (phải) số lượt gọi tiết kiệm nhờ dừng sớm B.5.}
+  \label{fig:d3-theory-emp}
+\end{figure}
+
+\paragraph{Giải thích sự vượt trội của Self-Consistency trước Best-of-$n$ theo Định lý~B.2 và B.3.}
+Thống kê chẩn đoán Hybrid Verifier trên trọn bể $4{.}800$ quỹ đạo của \texttt{benchmark\_400} tại ngưỡng hiệu chỉnh $\tau^\star = 0{,}85$ ghi nhận:
+\[
+  \text{TP} = 753,\quad \text{FP} = 934,\quad \text{FN} = 278,\quad \text{TN} = 2{.}835
+  \;\Longrightarrow\;
+  \text{TPR}_{\text{test}} = 73{,}04\%,\quad \text{FPR}_{\text{test}} = 24{,}78\%.
+\]
+Dù $\text{TPR}$ khá tốt, điểm mấu chốt nằm ở sự mất cân đối tuyệt đối giữa $\text{FP} = 934$ và $\text{TP} = 753$ do nền chính xác đơn lẻ của mô hình 7B còn khiêm tốn ($p_{\text{ReAct}} = 22{,}15\%$ trên 5 hạt giống; $1{.}031/4{.}800 = 21{,}48\%$ trên toàn bể). Thay các giá trị này vào công thức giới hạn của Định lý~B.3 \eqref{eq:b3-limit}:
+\[
+  \lim_{n \to \infty} p_{\text{BoN}}(\tau^\star, n)
+  = \frac{p\,\text{TPR}}{p\,\text{TPR} + (1 - p)\,\text{FPR}}
+  \approx 45{,}61\% \quad (\text{với } p = 22{,}15\%),
+\]
+và thực tế ở mức độ $n = 8$, dù xác suất có ít nhất một quỹ đạo đạt ngưỡng tăng dần, quỹ đạo sai nhưng bị Verifier cho điểm cao (FP, ví dụ truy vấn đúng cú pháp SQL nhưng bỏ sót một phần bảng hoặc nhầm công thức tinh vi) vẫn chiếm hơn một nửa số quỹ đạo được chấp nhận ($934$ so với $753$). Do đó \texttt{bon\_argmax} bão hòa quanh $30{,}35\%$, còn \texttt{bon\_tau\_abstain\_n8} dù loại bỏ hết ca từ chối vẫn chỉ đạt $25{,}35\%$ ở độ phủ $70{,}50\%$.
+
+Ngược lại, dù xác suất đúng nhị phân ở mỗi quỹ đạo chỉ là $22{,}15\% < 0{,}5$, trên không gian đáp số liên tục/đa lớp (Định lý~B.2 đa lớp, Điều kiện~\eqref{eq:b2-multiclass-cond}), các quỹ đạo \emph{sai} thường phân tán ra nhiều giá trị nhiễu khác nhau (lỗi cú pháp, chọn sai bảng khác nhau, làm tròn sai khác nhau), trong khi các quỹ đạo \emph{đúng} hội tụ về cùng một cụm đáp số chuẩn duy nhất $\mathcal{C}^\star$ nên thỏa điều kiện $p_{\text{correct}} > \max_{j \neq \text{correct}} p_j$. Nhờ vậy, bỏ phiếu đa số tập hợp được tín hiệu đúng tăng tuyến tính từ $22{,}15\% \to 35{,}15\%$ mà không bị thiên lệch dương tính giả của mô hình giám khảo 7B kìm hãm.
+
+\paragraph{Phân tích hiệu năng MCTS-UCT (\texttt{mcts\_low}, \texttt{mcts\_mid}, \texttt{mcts\_high}).}
+Ba cấu hình MCTS trên tập con $n=80$ câu đạt lần lượt $20{,}00\%$, $21{,}25\%$ và $21{,}25\%$, tiêu thụ $34{.}615 \to 39{.}596 \to 39{.}965$ token mỗi câu và chạy gần chạm trần \texttt{max\_iterations = 8} (\texttt{avg\_calls\_used} $= 7{,}11 \to 7{,}85 \to 7{,}90$). Lý do khiến \texttt{mcts\_mid} ($71{.}086$ token trần) và \texttt{mcts\_high} ($113{.}283$ token trần) cho kết quả gần như trùng khít ($21{,}25\%$, $\sim 39{,}6\text{--}40{,}0\text{k}$ token thực dùng) là cây tìm kiếm hết 8 vòng mở rộng trước khi kịp chạm tới trần ngân sách cao hơn, dẫn tới \texttt{answered\_rate} chỉ đạt $56{,}25\%$ (nhiều câu mới đi tới nhánh trung gian thu thập đủ bảng nhưng chưa kịp mở rộng nút \texttt{final\_answer}). Dù vậy, việc cho phép rẽ nhánh $k=2$ tại bước đầu giúp MCTS là phương pháp duy nhất đạt được kết quả dương trên hai nhóm hóc búa nhất là \texttt{correlation} ($5{,}00\%$) và \texttt{uses\_admin\_mapping} ($4{,}55\%$).
+
+% ----------------------------------------------------------------------
+\subsection{D.4. Đánh giá An toàn Thực thi và Tính Minh bạch}
+\label{subsec:d4-safety-transparency}
+
+\paragraph{An toàn thực thi qua sandbox ba lớp.}
+Trong suốt $400 \times 12 = 4{.}800$ quỹ đạo ReAct, $400$ lượt \texttt{single\_prompt} và $240$ lượt MCTS-UCT trên dữ liệu thật của mô hình \texttt{Qwen2.5-7B-Instruct-AWQ}, hệ thống ghi nhận \textbf{0\% sự cố thực thi lệnh hệ thống trái phép hay truy cập mạng rò rỉ}; toàn bộ các tệp CSDL được truy cập hoàn toàn ở chế độ chỉ đọc (\texttt{mode=ro}) và mọi lệnh SQL thay đổi cấu trúc đều bị chặn trước khi thực thi. Chỉ số \texttt{safety\_violation\_rate} trong Bảng~\ref{tab:d3-main} đo tỷ lệ câu hỏi mà tác tử sinh ra mã Python chứa cú pháp hoặc lời gọi không an toàn bị lớp bảo vệ AST/RLIMIT chặn trước khi chạy: ở \texttt{react\_n1} là $2{,}00 \pm 0{,}88\%$ (và $2{,}50\%\text{--}5{,}00\%$ ở MCTS do khám phá nhánh nhiệt độ cao). Đáng chú ý, nhờ quy tắc loại bỏ quỹ đạo vi phạm trong gom cụm và Luật~1 của Verifier Tầng~1, tỷ lệ chọn phải quỹ đạo từng vi phạm an toàn giảm mạnh xuống $0{,}25 \pm 0{,}31\%$ ở \texttt{bon\_argmax\_n8} và chạm mức tuyệt đối $\mathbf{0{,}00\%}$ ở toàn bộ các cấu hình Self-Consistency (\texttt{sc\_*}) cũng như \texttt{bon\_tau\_abstain\_*}.
+
+\paragraph{Tính minh bạch và khả năng kiểm chứng kết quả.}
+Mọi câu trả lời cuối cùng được hệ thống chấp nhận đều phải đi kèm bộ bằng chứng truy xuất đầy đủ gồm: (i) danh sách mã bảng nguồn trong \texttt{cited\_tables} đối chiếu với \texttt{tables\_catalog}, (ii) đoạn mã Python kiểm chứng \texttt{computation\_code} có thể chạy lại độc lập trong sandbox, và (iii) toàn bộ chuỗi bước suy luận \texttt{Thought -> Action -> Observation} được lưu vết trong \texttt{eval\_traces.jsonl}. Trên tập \texttt{benchmark\_400}, tỷ lệ trích dẫn đúng hoàn toàn bộ bảng chuẩn (\texttt{citation\_exact\_rate}) tăng từ $46{,}35\%$ (\texttt{react\_n1}) lên $\mathbf{74{,}95\%}$ với \texttt{sc\_n8} và $74{,}55\%$ với \texttt{bon\_argmax\_n8}, chứng tỏ kiến trúc tác tử công cụ kết hợp tổng hợp đa quỹ đạo không chỉ cải thiện vượt bậc độ chính xác số học so với lời nhắc đơn ($0{,}25\% \to 35{,}15\%$) mà còn nâng cao đáng kể độ tin cậy truy xuất nguồn thống kê chính thống.

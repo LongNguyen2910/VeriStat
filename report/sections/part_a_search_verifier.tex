@@ -1,0 +1,94 @@
+\section{Kiến trúc Tìm kiếm, Bộ Kiểm chứng và Khung Đánh giá (Phần A.2--A.4)}
+\label{sec:part-a-son}
+
+Phần này trình bày thiết kế và cài đặt từ đầu bằng Python thuần cùng NumPy (không sử dụng bất kỳ framework agent dựng sẵn nào) cho bốn thành phần cốt lõi thuộc phần tìm kiếm, kiểm chứng và đánh giá của hệ thống \textbf{VeriStat} trong \texttt{src/veristat/}.
+
+% ----------------------------------------------------------------------
+\subsection{A.2. Hợp đồng Giao diện, Self-Consistency, Hybrid Verifier và Best-of-$n$}
+\label{subsec:a2-sc-verifier-bon}
+
+\paragraph{Hợp đồng giao diện dùng chung (\texttt{src/veristat/agents/types.py}).}
+Để toàn bộ các chiến lược suy luận (\texttt{single\_prompt}, ReAct, Self-Consistency, Best-of-$n$ và MCTS-UCT) vận hành thống nhất trên cùng hệ thống nhắc lệnh, bộ công cụ và bộ phân tích cú pháp, nhóm chốt hợp đồng dữ liệu bất biến (\texttt{@dataclass(frozen=True)}) gồm 5 cấu trúc chính (\texttt{LLMResponse}, \texttt{ToolAction}, \texttt{StepObservation}, \texttt{FinalAnswer}, \texttt{Trajectory}) cùng hai giao diện chuẩn (\texttt{Protocol}): \texttt{LLMClient} và \texttt{StepEnvironment}. Đặc biệt, \texttt{StepObservation} truyền tường minh hai trường có cấu trúc \texttt{queried\_tables} và \texttt{computed\_values} (kết xuất trực tiếp từ SQL/Python sandbox) giúp bộ kiểm chứng đối soát chống ảo giác số liệu chính xác mà không phải suy đoán qua chuỗi đầu ra thô.
+
+\paragraph{Self-Consistency và biến thể dừng sớm (\texttt{src/veristat/agents/sc.py}).}
+Với ngân sách mẫu $n \in \{3, 5, 8\}$, chiến lược Self-Consistency lấy mẫu $n$ quỹ đạo ReAct độc lập và gom cụm các đáp án hợp lệ theo ba kiểu dữ liệu:
+\begin{enumerate}
+  \item \textbf{Kiểu số (\texttt{number}):} hai giá trị $a, b$ được xếp cùng cụm nếu thỏa điều kiện sai số tương đối $< 10^{-3}$ (đối xứng theo \texttt{check\_answer\_match}); đại diện của cụm lấy theo \emph{trung vị} (\texttt{median}) nhằm tránh trôi điểm đại diện.
+  \item \textbf{Kiểu thực thể / danh sách thực thể (\texttt{entity}, \texttt{entity\_list}):} chuẩn hóa tên tỉnh/thành qua \texttt{normalize\_entity} và \texttt{normalize\_entity\_list} (dựa trên bảng \texttt{admin\_mapping}) trước khi gom cụm.
+  \item \textbf{Quy tắc bỏ phiếu và phá hòa:} chọn cụm có số phiếu cao nhất; nếu có nhiều cụm đồng hạng phiếu cao nhất, ưu tiên cụm xuất hiện đầu tiên theo chỉ số quỹ đạo nhỏ nhất (\texttt{first\_idx}).
+\end{enumerate}
+Bên cạnh biến thể đầy đủ (\texttt{sc\_n3}, \texttt{sc\_n5}, \texttt{sc\_n8}), mô-đun cài đặt biến thể \textbf{bỏ phiếu tuần tự dừng sớm} (\texttt{sc\_early\_n3}, \texttt{sc\_early\_n5}, \texttt{sc\_early\_n8}) bám sát Định lý~B.5 (Mục~\ref{subsec:b5-early-stop}). Sau khi thu nhận từng quỹ đạo $t \in \{1, \dots, n\}$, bộ tích lũy \texttt{\_VoteAccumulator} dừng ngay khi xuất hiện cụm đạt ít nhất ngưỡng đa số tuyệt đối $m = \lfloor n/2 \rfloor + 1$ hoặc không thể bị cụm thứ hai bắt kịp ngay cả khi toàn bộ $(n - t)$ lượt còn lại dồn hết cho một đối thủ (tức $c_{(1)} - c_{(2)} > n - t$ và $c_{(1)} > n - t$ đối với khả năng xuất hiện cụm mới). Cách kiểm tra tổng quát này bảo đảm đầu ra của biến thể dừng sớm tương đương hoàn toàn với bỏ phiếu đủ $n$ lần trên cả trường hợp đa lớp lẫn khi có quỹ đạo không xuất đáp án hợp lệ.
+
+\paragraph{Hybrid Verifier hai tầng (\texttt{src/veristat/verifier/}).}
+Để đánh giá chất lượng quỹ đạo với chi phí hợp lý trên 1 tài khoản Colab Pro, bộ kiểm chứng \texttt{HybridVerifier} kết hợp tuần tự hai tầng:
+\begin{itemize}
+  \item \textbf{Tầng 1 --- Luật tất định (\texttt{tier1\_rules.py}):} Kiểm tra 4 điều kiện cứng trước khi gọi LLM:
+  (i) Không có vi phạm an toàn sandbox (\texttt{has\_safety\_violation == False});
+  (ii) Có ít nhất một lần gọi \texttt{query\_table} hoặc \texttt{run\_python} thành công;
+  (iii) Có \texttt{FinalAnswer} phân tích hợp lệ với \texttt{cited\_tables} khác rỗng, mọi mã bảng đều thuộc \texttt{tables\_catalog} của \texttt{veristat.db} và đã thực sự được truy vấn trong quỹ đạo;
+  (iv) Đáp án cuối khớp với ít nhất một giá trị trong tập kết quả quan sát được (ưu tiên \texttt{computed\_values} từ \texttt{run\_python}, nếu trống mới dùng kết quả từ \texttt{query\_table}, với ngưỡng sai số tương đối $< 10^{-3}$).
+  Nếu trượt bất kỳ luật nào ở Tầng~1, \texttt{HybridVerifier} \emph{ngắt mạch} (\emph{short-circuit}), trả về điểm $s = 0{,}0$ ngay lập tức và tiêu tốn $0$ token LLM Tầng~2.
+  \item \textbf{Tầng 2 --- LLM-as-a-Verifier (\texttt{tier2\_llm.py}):} Chỉ được gọi khi Tầng~1 đạt tuyệt đối. Mô hình giám khảo đánh giá bản tóm tắt vết thực thi và mã tính toán trên 3 tiêu chí theo thang $\{0;\; 0{,}5;\; 1\}$:
+  \begin{equation}
+    s_{\text{T2}} = 0{,}4\,c_{\text{table\_and\_geo}} + 0{,}4\,c_{\text{formula}} + 0{,}2\,c_{\text{unit\_and\_type}},
+    \label{eq:a2-tier2-score}
+  \end{equation}
+  trong đó $c_{\text{table\_and\_geo}}$ kiểm tra đúng bảng chỉ tiêu, năm/kỳ, lọc \texttt{geo\_level} và ánh xạ địa giới $63 \leftrightarrow 34$ tỉnh; $c_{\text{formula}}$ kiểm tra công thức thống kê (tăng trưởng, CAGR, tỷ trọng, xếp hạng, tương quan); $c_{\text{unit\_and\_type}}$ kiểm tra đơn vị và kiểu dữ liệu. Để tránh sập tiến trình khi LLM giám khảo sinh JSON lỗi hoặc gặp lỗi HTTP từ vLLM, hàm \texttt{parse\_tier2\_response} dùng cơ chế trích xuất JSON chịu lỗi (\texttt{strict=False}) và trả về điểm bảo toàn $0{,}5$ (\texttt{parse\_fallback=True}) khi phân tích thất bại. Tầng~2 cũng hỗ trợ tùy chọn hòa trộn xác suất $\log$-token $\texttt{yes}/\texttt{no}$ với trọng số mặc định $0{,}2$ (tắt mặc định ở thực nghiệm chính để giữ chuẩn chấm rubric rời rạc).
+\end{itemize}
+
+\paragraph{Best-of-$n$ (\texttt{src/veristat/agents/best\_of\_n.py}).}
+Trên cùng $n$ quỹ đạo ứng viên và điểm số từ \texttt{HybridVerifier}, mô-đun cài đặt đồng thời ba chế độ chọn phục vụ đối chiếu trực tiếp với Định lý~B.3 (Mục~\ref{subsec:b3-best-of-n}):
+(1) \textbf{\texttt{bon\_argmax\_n}:} luôn chọn quỹ đạo có điểm Verifier cao nhất;
+(2) \textbf{\texttt{bon\_tau\_fallback\_n}:} lọc các ứng viên đạt ngưỡng hiệu chỉnh $s_i \ge \tau^\star$; nếu tập chấp nhận rỗng thì chọn ngẫu nhiên có kiểm soát theo hạt giống trong các quỹ đạo hợp lệ;
+(3) \textbf{\texttt{bon\_tau\_abstain\_n}:} chỉ trả lời khi có ít nhất một ứng viên đạt $s_i \ge \tau^\star$, ngược lại từ chối trả lời (\emph{abstain}). Ngưỡng $\tau^\star$ được chọn bằng tìm kiếm lưới trên $[0{,}10;\; 0{,}95]$ (bước $0{,}05$) hoàn toàn trên tập \texttt{dev\_30}.
+
+% ----------------------------------------------------------------------
+\subsection{A.3. Cây Tìm kiếm Monte Carlo với Quy tắc UCT (\texttt{src/veristat/agents/mcts.py})}
+\label{subsec:a3-mcts}
+
+Thay vì chỉ lấy mẫu độc lập toàn bộ quỹ đạo như SC hay Best-of-$n$, \texttt{run\_mcts()} tìm kiếm ở mức \emph{từng bước hành động} (\emph{step-level}) trên cấu trúc cây \texttt{MCTSNode}. Mỗi nút lưu lịch sử bước đơn từ gốc \texttt{history()}, số lượt thăm $N(v)$, tổng giá trị tích lũy $W(v)$, giá trị trung bình $Q(v) = W(v)/N(v)$, khóa khử trùng \texttt{canonical\_action\_key} và cờ \texttt{exhausted}. Mỗi vòng lặp gồm 4 pha chuẩn:
+\begin{enumerate}
+  \item \textbf{Selection:} Đi từ nút gốc qua các nút đã mở rộng chưa kết thúc bằng cách chọn nút con chưa \texttt{exhausted} tối đa hóa chỉ số UCT:
+  \[
+    \text{UCT}(s, a) =
+    \begin{cases}
+      +\infty, & \text{nếu } N(s, a) = 0, \\
+      Q(s, a) + c\sqrt{\dfrac{\ln N(s)}{N(s, a)}}, & \text{nếu } N(s, a) > 0,
+    \end{cases}
+  \]
+  với hằng số khám phá mặc định $c = \sqrt{2}$. Cờ \texttt{exhausted} được lan truyền ngược lên nút cha qua \texttt{refresh\_exhausted()} ngay khi toàn bộ nhánh con đều kết thúc, ngăn thuật toán lặp vô ích vào nhánh đã đóng.
+  \item \textbf{Expansion:} Tại nút lá được chọn (có độ sâu $< d_{\max} = 6$), môi trường gọi \texttt{env.propose\_actions()} lấy $k = 2$ hành động ứng viên ở nhiệt độ $T = 0{,}7$ và loại bỏ các hành động trùng \texttt{canonical\_action\_key} với anh em cùng cha. Các hành động khác \texttt{final\_answer} được thực thi ngay qua \texttt{env.execute\_action()}. Nếu quan sát trả về \texttt{safety\_violation = True}, nút con bị đánh dấu kết thúc và \textbf{cắt tỉa ngay lập tức} với điểm $0{,}0$.
+  \item \textbf{Evaluation:} Nút kết thúc (\texttt{final\_answer} hoặc chạm $d_{\max}$) được đánh giá bằng \texttt{HybridVerifier}. Ngược lại, để tiết kiệm $30\text{--}50\%$ chi phí token so với rollout hoàn chỉnh tới tận kết thúc ở mỗi nút lá, nút trung gian chưa kết thúc được định giá bằng hàm heuristic tất định Tầng~1 \texttt{score\_intermediate\_state()} (trong \texttt{tier1\_rules.py}): khởi đầu ở nền $0{,}40$, cộng $+0{,}10$ khi có \texttt{search\_docs} hợp lệ đầu tiên, cộng $+0{,}20$ cho bảng hợp lệ đầu tiên và $+0{,}05$ cho bảng bổ sung (tổng thưởng truy vấn bảng tối đa $+0{,}30$) nếu \texttt{query\_table} trả kết quả khác rỗng, cộng $+0{,}25$ cho lần \texttt{run\_python} tạo giá trị hợp lệ đầu tiên; đồng thời phạt $-0{,}20$ khi lặp hành động giống hệt bước trước, $-0{,}15$ cho lỗi thực thi công cụ, $-0{,}10$ cho truy vấn rỗng và gán thẳng $0{,}0$ nếu có vi phạm an toàn.
+  \item \textbf{Backpropagation:} Giá trị $v \in [0, 1]$ thu được ở bước Evaluation được lan truyền dọc từ nút lá về nút gốc ($\forall u$ trên đường đi: $N(u) \leftarrow N(u) + 1$, $W(u) \leftarrow W(u) + v$).
+\end{enumerate}
+
+Để so sánh công bằng trên đường cong \emph{Accuracy vs.\ Test-Time Compute}, \texttt{run\_mcts()} áp đặt đồng thời ba giới hạn cứng: số vòng lặp tối đa (\texttt{max\_iterations}), độ sâu tối đa $d_{\max} = 6$, và đặc biệt là \textbf{trần ngân sách token cứng} \texttt{token\_budget} cộng dồn toàn bộ prompt token và completion token của cả tác tử lẫn Verifier Tầng~2. Khi kết thúc tìm kiếm, hệ thống chọn quỹ đạo kết thúc hợp lệ có điểm cao nhất (phá hòa theo số lượt thăm nút lớn hơn); nếu chưa nút nào tới được \texttt{final\_answer}, thuật toán rơi an toàn về trạng thái chưa xuất đáp án thay vì tự bịa kết quả.
+
+% ----------------------------------------------------------------------
+\subsection{A.4. Khung Đánh giá Hai pha, Giao thức Tái lập và Các Chỉ số}
+\label{subsec:a4-eval}
+
+Khung đánh giá trong \texttt{src/veristat/eval/} và \texttt{scripts/run\_eval.py} được thiết kế theo kiến trúc \textbf{hai pha tách biệt} nhằm tối đa hóa độ tin cậy thống kê dưới giới hạn 1 tài khoản Google Colab Pro:
+
+\begin{itemize}
+  \item \textbf{Pha 1 --- Chạy GPU kèm cache và checkpoint bền vững:} Toàn bộ lệnh gọi vLLM đi qua bộ nhớ đệm \texttt{SQLiteLLMCache} an toàn đa luồng (\texttt{threading.Lock}, \texttt{busy\_timeout=30000}) băm theo \texttt{(model, prompt\_hash, temperature, seed)}. Hai lệnh chính là \texttt{collect-pool} (sinh bể $N=12$ quỹ đạo ReAct và chấm sẵn điểm Verifier cho từng câu hỏi) và \texttt{collect-mcts} (chạy MCTS-UCT dưới 3 mức trần token \texttt{mcts\_low}, \texttt{mcts\_mid}, \texttt{mcts\_high}). Mỗi kết quả câu hỏi được ghi nối ngay vào tệp JSONL kèm \texttt{os.fsync()}, cho phép \emph{resume} tức thì đúng câu còn thiếu khi Colab ngắt phiên mà không mất dữ liệu đã chạy.
+  \item \textbf{Pha 2 --- Hiệu chỉnh tách tập và tái phân tích ngoại tuyến trên CPU:} Từ bể quỹ đạo của tập \texttt{dev\_30} ($30 \times 12 = 360$ quỹ đạo), lệnh \texttt{calibrate-dev} chọn ngưỡng Verifier tối ưu $\tau^\star$ và đo trung bình tổng token của SC tại $n \in \{3, 5, 8\}$ để suy ra 3 mức trần ngân sách chuẩn cho MCTS. Sau đó, trên tập kiểm tra độc lập \texttt{benchmark\_400}, bộ khung thực hiện lấy mẫu con ngoại tuyến trên 5 hạt giống ngẫu nhiên (\texttt{42..46}) từ bể $N=12$ cho ReAct, SC, SC dừng sớm và Best-of-$n$ để báo cáo \texttt{mean ± std}. Với MCTS-UCT (chạy trên tập con phân tầng $n=80$ câu phủ đủ 4 nhóm và cả 5 lĩnh vực, bảo toàn cả tầng \texttt{giao\_duc}), độ bất định được ước lượng bằng \textbf{bootstrap $1{.}000$ lần} lấy khoảng tin cậy $95\%$. Đồng thời, mọi vết chạy được tổng hợp thành \texttt{eval\_traces.jsonl} phục vụ phân tích lỗi C.4 và kịch bản \texttt{scripts/plot\_results.py} vẽ 3 biểu đồ chuẩn báo cáo.
+\end{itemize}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Tổng hợp các chỉ số đánh giá trong khung \texttt{veristat.eval} (Phần A.4).}
+  \label{tab:a4-metrics}
+  \begin{tabular}{lp{9.8cm}}
+    \toprule
+    \textbf{Chỉ số} & \textbf{Định nghĩa và cách đo trong \texttt{veristat.eval}} \\
+    \midrule
+    \texttt{accuracy} & Tỷ lệ trả lời đúng trên toàn bộ tập câu hỏi: sai số tương đối $< 0{,}1\%$ cho kiểu \texttt{number}; khớp chính xác sau chuẩn hóa \texttt{admin\_mapping} cho \texttt{entity}/\texttt{entity\_list}. \\
+    \texttt{answered\_rate} & Tỷ lệ câu hỏi tác tử xuất được \texttt{FinalAnswer} hợp lệ (không bị hết bước/hết ngân sách hoặc từ chối trả lời). \\
+    \texttt{citation\_exact\_rate} & Tỷ lệ câu hỏi mà tập \texttt{cited\_tables} khớp hoàn toàn với \texttt{required\_table\_ids} (cộng thêm chỉ số phụ \texttt{avg\_citation\_recall}). \\
+    \texttt{avg\_total\_tokens} & Tổng token trung bình mỗi câu hỏi, tính cả prompt + completion của tác tử sinh lời giải và phần gọi LLM Verifier Tầng~2. \\
+    \texttt{avg\_calls\_used / saved} & Số quỹ đạo trung bình đã tiêu thụ và số lượt tiết kiệm nhờ dừng sớm (Định lý~B.5). \\
+    \texttt{safety\_violation\_rate} & Tỷ lệ câu hỏi có ít nhất một hành động sinh mã bị sandbox AST/mạng chặn; kiểm chứng 0\% thực thi trái phép lọt qua sandbox. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
