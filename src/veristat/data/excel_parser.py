@@ -1,7 +1,7 @@
 """GSO Oct 2026 Excel (`2.-Bieu-thang-10.2026.xlsx`) sheet parser.
 
 Extracts clean, SQL-ready DataFrames from the 5 selected sheets in
-`docs/table_selection.yaml`, ignoring merged title banners, empty separator
+`data/table_selection.yaml`, ignoring merged title banners, empty separator
 columns, and right-hand scratch/formula columns.
 """
 

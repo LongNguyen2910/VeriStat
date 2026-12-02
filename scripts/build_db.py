@@ -3,13 +3,13 @@
 Usage:
     # Full digitization from raw PDF/Excel + export 31 clean CSVs for inspection/reproducibility:
     python scripts/build_db.py \
-        --selection docs/table_selection.yaml \
+        --selection data/table_selection.yaml \
         --out data/processed/veristat.db \
         --csv-dir data/interim/tables
 
     # Fast deterministic rebuild directly from the 31 exported clean CSVs (no PDF/Excel needed):
     python scripts/build_db.py \
-        --selection docs/table_selection.yaml \
+        --selection data/table_selection.yaml \
         --out data/processed/veristat.db \
         --from-csv data/interim/tables
 """
@@ -139,7 +139,7 @@ def main() -> None:
     parser.add_argument(
         "--selection",
         type=Path,
-        default=Path("docs/table_selection.yaml"),
+        default=Path("data/table_selection.yaml"),
         help="Path to table_selection.yaml",
     )
     parser.add_argument(

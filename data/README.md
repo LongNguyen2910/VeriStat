@@ -13,6 +13,10 @@ Thư mục `data/interim/tables/` đã lưu sẵn **32 file CSV sạch** (`utf-8
 ```text
 data/
 ├── README.md
+├── table_selection.yaml  # Cấu hình 32 bảng & nguồn PDF/Excel
+├── datasheet-1.md        # Datasheet (Gebru et al., 2021) — Phần 1: Nguồn & ETL
+├── datasheet-2.md        # Datasheet — Phần 2: Bộ benchmark & kiểm định
+├── benchmark/            # dev_30.jsonl (30 câu) & benchmark_400.jsonl (400 câu)
 ├── interim/
 │   └── tables/           # 32 file CSV sạch (đã commit trong repo)
 │       ├── NG2025_T015.csv
@@ -36,7 +40,7 @@ source .venv/bin/activate
 ### Bước 2: Dựng `data/processed/veristat.db` từ CSV
 ```bash
 python scripts/build_db.py \
-  --selection docs/table_selection.yaml \
+  --selection data/table_selection.yaml \
   --out data/processed/veristat.db \
   --from-csv data/interim/tables \
   --no-csv
@@ -75,18 +79,39 @@ pytest tests/data/test_schema_and_admin.py tests/data/test_digitization_etl.py -
 
 ## 3. Tái tạo lại từ đầu từ PDF & Excel gốc *(tùy chọn)*
 
-Nếu máy bạn có sẵn `NG-TOAN-QUOC-2025-1.pdf` và `2.-Bieu-thang-10.2026.xlsx` ở thư mục gốc dự án, chạy lệnh sau để số hóa lại từ đầu, xuất đè 32 file CSV và dựng `veristat.db`:
+Nếu có sẵn `NG-TOAN-QUOC-2025-1.pdf` và `2.-Bieu-thang-10.2026.xlsx` (đặt theo đúng đường dẫn khai báo ở mục `sources:` trong `data/table_selection.yaml`, mặc định ở thư mục gốc dự án hoặc chỉnh sang `data/...`), chạy lệnh sau để số hóa lại từ đầu, xuất đè 32 file CSV và dựng `veristat.db`:
 
 ```bash
 python scripts/build_db.py \
-  --selection docs/table_selection.yaml \
+  --selection data/table_selection.yaml \
   --out data/processed/veristat.db \
   --csv-dir data/interim/tables
 ```
 
 ---
 
-## 4. Hướng dẫn dùng `veristat.db` cho Agent / Phân tích
+## 4. Tái tạo & kiểm chứng bộ Benchmark (`dev_30` và `benchmark_400`)
+
+Sau khi có `data/processed/veristat.db`, có thể sinh lại và đối soát 100% đáp số chuẩn độc lập:
+
+```bash
+# Sinh lại dev_30.jsonl (30 câu) và benchmark_400.jsonl (400 câu)
+python scripts/gen_benchmark.py \
+  --db data/processed/veristat.db \
+  --out-dir data/benchmark \
+  --seed 42
+
+# Kiểm chứng 100% đáp số chuẩn, độ phủ bảng và phân phối nhóm câu hỏi
+python scripts/verify_benchmark.py \
+  --db data/processed/veristat.db \
+  --dev data/benchmark/dev_30.jsonl \
+  --test data/benchmark/benchmark_400.jsonl \
+  --sanity-out docs/benchmark_sanity_report.json
+```
+
+---
+
+## 5. Hướng dẫn dùng `veristat.db` cho Agent / Phân tích
 
 ### Mở CSDL ở chế độ chỉ đọc (`mode=ro`) & tra cứu bảng
 ```python
