@@ -554,21 +554,29 @@ def _render_tab_live() -> None:
     max_steps = m_col3.slider("Số bước tối đa:", min_value=4, max_value=8, value=6)
     ans_type = m_col4.selectbox("Kiểu đáp án:", ["number", "entity", "entity_list"])
 
-    presets = {
-        "Mẫu 1 · Tăng trưởng dân số Cả nước 2020–2024 (tương thích Mock & Live)": (
-            "Tốc độ tăng trưởng (%) dân số trung bình của Cả nước từ năm 2020 đến năm 2024 là bao nhiêu?"
-        ),
-        "Mẫu 2 · Tỷ trọng doanh thu doanh nghiệp Bình Định 2024": (
-            "Năm 2024, doanh thu thuần SXKD của các doanh nghiệp đang hoạt động của Bình Định chiếm tỷ trọng bao nhiêu % so với Cả nước?"
-        ),
-        "Mẫu 3 · Top-3 tỉnh có dân số trung bình cao nhất năm 2025": (
-            "Năm 2025, liệt kê theo thứ tự giảm dần 3 tỉnh/thành phố có dân số trung bình cao nhất cả nước."
-        ),
-    }
-    preset_key = st.selectbox("Chọn câu hỏi mẫu (hoặc nhập tự do bên dưới):", list(presets.keys()))
-    question_text = st.text_area("Câu hỏi phân tích:", value=presets[preset_key], height=80)
+    mock_question = "Tốc độ tăng trưởng (%) dân số trung bình của Cả nước từ năm 2020 đến năm 2024 là bao nhiêu?"
+    if backend_mode == "mock":
+        st.markdown(
+            f'<div class="vs-panel">'
+            f'<div class="vs-panel-title">Kịch bản ngoại tuyến cố định (MockLLM trên NG2025_T017)</div>'
+            f'<div style="font-weight:600;margin-bottom:0.25rem;">{_esc(mock_question)}</div>'
+            f'<div class="vs-kpi-sub">MockLLM mô phỏng suy luận theo kịch bản 4 bước, đồng thời thực thi thật SearchDocsTool, QueryTableTool, PythonSandbox và HybridVerifier. Muốn nhập câu hỏi tự do, hãy chọn OpenAI-compatible API ở trên.</div>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+        question_text = mock_question
+    else:
+        question_text = st.text_area(
+            "Câu hỏi phân tích:",
+            value="",
+            placeholder="Nhập câu hỏi thống kê kinh tế – xã hội Việt Nam (ví dụ: Tốc độ tăng trưởng dân số trung bình của Cả nước từ 2020 đến 2024 là bao nhiêu?)...",
+            height=90,
+        )
 
     if st.button("Chạy phân tích", type="primary"):
+        if not question_text.strip():
+            st.warning("Vui lòng nhập câu hỏi phân tích trước khi chạy.")
+            return
         with st.spinner("Đang thực thi vòng lặp công cụ và kiểm chứng..."):
             try:
                 res = run_live_query(
