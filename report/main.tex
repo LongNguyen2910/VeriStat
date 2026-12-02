@@ -1,0 +1,218 @@
+\documentclass[12pt,a4paper]{article}
+
+% ======================================================================
+% 1. NGÔN NGỮ & PHÔNG CHỮ (Tương thích cả pdfLaTeX và XeLaTeX/LuaLaTeX)
+% ======================================================================
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+  \usepackage{microtype}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+
+% ======================================================================
+% 2. CĂN LỀ & BỐ CỤC CHUẨN BÁO CÁO IN ẤN (KHỔ A4, ĐÓNG GÁY TRÁI)
+% ======================================================================
+\usepackage[
+  a4paper,
+  left=3.0cm,
+  right=2.0cm,
+  top=2.0cm,
+  bottom=2.0cm,
+  footskip=1.0cm
+]{geometry}
+
+\usepackage{setspace}
+\setstretch{1.15}
+
+\usepackage{indentfirst}
+\setlength{\parindent}{0.8cm}
+\setlength{\parskip}{2pt}
+
+% Thu gọn khoảng cách tiêu đề mục cho chặt chẽ như báo cáo chuẩn
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{10pt plus 2pt minus 2pt}{5pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 1pt}{4pt plus 1pt}
+\titlespacing*{\subsubsection}{0pt}{6pt plus 1pt minus 1pt}{2pt plus 1pt}
+
+% ======================================================================
+% 3. GÓI TOÁN HỌC, BẢNG BIỂU, DANH SÁCH & ĐỒ HỌA
+% ======================================================================
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{adjustbox}
+\usepackage{float}
+\usepackage[labelfont=bf,textfont=normalfont,skip=4pt]{caption}
+\usepackage{enumitem}
+\setlist{topsep=2pt, itemsep=1pt, parsep=0pt, leftmargin=1.6em}
+
+% Khung trang bìa chuẩn báo cáo
+\usepackage{tikz}
+\usetikzlibrary{calc}
+
+% Footer đánh số trang ở giữa (không dùng header)
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+
+% Liên kết ẩn khung màu để in ấn sạch đẹp (vẫn bấm được trên PDF)
+\usepackage[
+  hidelinks,
+  bookmarks=true,
+  bookmarksnumbered=true,
+  pdftitle={Báo cáo Đề tài 18 - VeriStat},
+  pdfauthor={Nhóm 3}
+]{hyperref}
+
+% ======================================================================
+% 4. ĐỊNH DẠNG MÔI TRƯỜNG ĐỊNH LÝ, MỆNH ĐỀ, NHẬN XÉT
+% ======================================================================
+\theoremstyle{plain}
+\newtheorem{theorem}{Định lý}[section]
+\newtheorem{proposition}[theorem]{Mệnh đề}
+\newtheorem{lemma}[theorem]{Bổ đề}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Nhận xét}
+
+% ======================================================================
+% 5. THÔNG TIN TRANG BÌA (Chỉnh sửa tại đây trước khi in)
+% ======================================================================
+\newcommand{\TenTruong}{TRƯỜNG ĐẠI HỌC \ldots\ldots\ldots\ldots\ldots\ldots}
+\newcommand{\TenKhoa}{KHOA \ldots\ldots\ldots\ldots\ldots\ldots}
+\newcommand{\TenMonHoc}{BÁO CÁO BÀI TẬP LỚN / ĐỒ ÁN MÔN HỌC}
+\newcommand{\TenDeTai}{VERISTAT (ĐỀ TÀI 18)\\
+Nền tảng Lý thuyết (Phần B), Bài tập (Phần C)\\
+\& Dữ liệu -- Bộ đánh giá (Phần D)}
+\newcommand{\NhomThucHien}{Nhóm 3 --- Phần phụ trách của Sơn}
+\newcommand{\GiangVienHD}{\ldots\ldots\ldots\ldots\ldots\ldots}
+\newcommand{\DiaDiemThoiGian}{Hà Nội, tháng 11 năm 2026}
+
+% ======================================================================
+\begin{document}
+
+% ----------------------------------------------------------------------
+% TRANG BÌA
+% ----------------------------------------------------------------------
+\begin{titlepage}
+  \thispagestyle{empty}
+  % Khung viền đôi chuẩn báo cáo in ấn
+  \begin{tikzpicture}[remember picture, overlay]
+    \draw[line width=1.6pt]
+      ($(current page.north west) + (2.5cm,-2.0cm)$)
+      rectangle
+      ($(current page.south east) + (-1.5cm,2.0cm)$);
+    \draw[line width=0.5pt]
+      ($(current page.north west) + (2.65cm,-2.15cm)$)
+      rectangle
+      ($(current page.south east) + (-1.65cm,2.15cm)$);
+  \end{tikzpicture}
+
+  \centering
+  \vspace*{0.6cm}
+  {\large\textbf{\TenTruong}}\\[0.2cm]
+  {\large\textbf{\TenKhoa}}\\[0.3cm]
+  \rule{5cm}{0.5pt}
+
+  \vspace{2.2cm}
+  {\Large\textbf{\TenMonHoc}}
+
+  \vspace{1.5cm}
+  \begin{spacing}{1.4}
+    {\LARGE\textbf{\TenDeTai}}
+  \end{spacing}
+
+  \vspace{2.5cm}
+  \begin{flushleft}
+    \hspace{2.2cm}
+    \begin{tabular}{@{}l l@{}}
+      \textbf{Thực hiện:} & \NhomThucHien \\[0.4cm]
+      \textbf{Giảng viên hướng dẫn:} & \GiangVienHD \\[0.4cm]
+    \end{tabular}
+  \end{flushleft}
+
+  \vfill
+  {\normalsize\textbf{\DiaDiemThoiGian}}
+  \vspace*{0.6cm}
+\end{titlepage}
+
+% ----------------------------------------------------------------------
+% MỤC LỤC & DANH MỤC BẢNG BIỂU (Đánh số trang La Mã)
+% ----------------------------------------------------------------------
+\pagenumbering{roman}
+\tableofcontents
+\vspace{1.2cm}
+\listoftables
+\clearpage
+
+% ----------------------------------------------------------------------
+% NỘI DUNG CHÍNH (Đánh số trang Ả Rập)
+% ----------------------------------------------------------------------
+\pagenumbering{arabic}
+
+\input{sections/part_b_theory}
+\clearpage
+\input{sections/part_c_exercises}
+\clearpage
+\input{sections/part_d_data_benchmark}
+
+% ----------------------------------------------------------------------
+% TÀI LIỆU THAM KHẢO
+% ----------------------------------------------------------------------
+\clearpage
+\addcontentsline{toc}{section}{Tài liệu tham khảo}
+\begin{thebibliography}{9}
+
+\bibitem{kaelbling1998planning}
+L.~P.~Kaelbling, M.~L.~Littman, and A.~R.~Cassandra,
+``Planning and acting in partially observable stochastic domains,''
+\textit{Artificial Intelligence}, vol.~101, no.~1--2, pp.~99--134, 1998.
+DOI: \texttt{10.1016/S0004-3702(98)00023-X}.
+
+\bibitem{hoeffding1963probability}
+W.~Hoeffding,
+``Probability inequalities for sums of bounded random variables,''
+\textit{Journal of the American Statistical Association}, vol.~58, no.~301, pp.~13--30, 1963.
+
+\bibitem{auer2002finite}
+P.~Auer, N.~Cesa-Bianchi, and P.~Fischer,
+``Finite-time analysis of the multiarmed bandit problem,''
+\textit{Machine Learning}, vol.~47, no.~2--3, pp.~235--256, 2002.
+
+\bibitem{kocsis2006bandit}
+L.~Kocsis and C.~Szepesv{\'a}ri,
+``Bandit based Monte-Carlo planning,''
+in \textit{Proceedings of the 17th European Conference on Machine Learning (ECML)}, pp.~282--293, 2006.
+
+\bibitem{wang2023selfconsistency}
+X.~Wang et~al.,
+``Self-consistency improves chain of thought reasoning in language models,''
+in \textit{International Conference on Learning Representations (ICLR)}, 2023.
+
+\bibitem{cobbe2021verifiers}
+K.~Cobbe et~al.,
+``Training verifiers to solve math word problems,''
+arXiv preprint \texttt{arXiv:2110.14168}, 2021.
+
+\end{thebibliography}
+
+% ----------------------------------------------------------------------
+% PHỤ LỤC
+% ----------------------------------------------------------------------
+\clearpage
+\appendix
+\section*{Phụ lục}
+\addcontentsline{toc}{section}{Phụ lục}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\titleformat{\subsection}{\normalfont\large\bfseries}{Phụ lục \thesubsection.}{0.5em}{}
+\input{sections/appendix_datasheets}
+
+\end{document}

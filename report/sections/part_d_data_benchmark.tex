@@ -1,0 +1,73 @@
+\section{Xây dựng cơ sở dữ liệu và bộ đánh giá (Phần D)}
+\label{sec:part-d}
+
+% ----------------------------------------------------------------------
+\subsection{D.1. Trích xuất và lưu trữ dữ liệu thống kê}
+\label{subsec:d1-data}
+
+Nguồn dữ liệu sử dụng để đánh giá độ chính xác của tác tử được xây dựng bằng cách trích xuất từ cuốn Niên giám thống kê 2025 (do Cục Thống kê Việt Nam công bố dưới dạng PDF) và tài liệu Báo cáo tình hình kinh tế - xã hội tháng Mười và 10 tháng năm 2026, sau đó lưu trữ trong cơ sở dữ liệu quan hệ có cấu trúc (SQLite).
+
+\subsubsection{Trích xuất dữ liệu}
+
+Trong Niên giám thống kê có tổng cộng 12 lĩnh vực thống kê; theo yêu cầu bài toán, nhóm tập trung vào 5 lĩnh vực chính: dân số, lao động, doanh nghiệp, giáo dục và y tế.
+
+Nhóm thống kê tổng quan thông tin của Niên giám và Báo cáo tại tệp data\_audit.json, bao gồm: số trang và nội dung của Niên giám; nội dung các trang tính (sheet) của tệp Excel báo cáo; cùng thông tin chi tiết của toàn bộ các bảng trong hai nguồn trên (số bảng, tiêu đề, số trang, trang ứng với tệp PDF, lĩnh vực, và cờ xác định có địa giới hành chính hay không).
+
+Để liệt kê toàn bộ các bảng thống kê một cách nhanh chóng, nhóm sử dụng trang mục lục đầu mỗi chương trong cuốn Niên giám - nơi liệt kê đầy đủ số bảng, tên bảng và số trang của cả chương. Danh sách các trang mục lục đầu chương được xác định sẵn và đọc tự động bằng thư viện PyMuPDF. Quá trình đọc diễn ra theo từng dòng: trước tiên kiểm tra và loại bỏ tiêu đề chương cũng như tiêu đề cột (biểu, table, trang, page), sau đó tách số bảng, tên bảng và số trang. Do PyMuPDF phân tách các thành phần trên trang theo tọa độ, các phần tử nằm cùng một dòng nhưng cách xa nhau có thể bị tách thành hai dòng riêng biệt; nhóm xây dựng hàm đọc xử lý cả hai trường hợp: (i) số bảng và tên bảng nằm trên cùng một dòng, và (ii) số bảng và tên bảng nằm ở hai dòng khác nhau. Quá trình đọc số trang cũng được xử lý tương tự.
+
+Sau khi có danh mục tổng quan, nhóm lựa chọn 32 bảng dữ liệu, gồm:
+\begin{itemize}
+  \item 6 bảng dân số;
+  \item 6 bảng lao động (5 bảng từ Niên giám và 1 bảng từ Báo cáo);
+  \item 6 bảng giáo dục;
+  \item 6 bảng y tế;
+  \item 8 bảng doanh nghiệp (4 bảng từ Niên giám và 4 bảng từ Báo cáo).
+\end{itemize}
+Tiêu chí lựa chọn ưu tiên các bảng có số liệu thống kê theo chuỗi năm giai đoạn 2020-2025 và có phân tổ theo địa giới hành chính. Danh mục các bảng được chọn được lưu trong tệp table\_selection.yaml.
+
+Với các bảng trích xuất từ Niên giám thống kê (PDF), dữ liệu được chuẩn hóa bằng cách chuyển đổi các định dạng số đặc thù của Tổng cục Thống kê (dấu phẩy thập phân, dấu chấm hoặc khoảng trắng phân tách hàng nghìn, ký hiệu chú thích (*), giá trị khuyết .., nhãn Sơ bộ, v.v.) về kiểu float hoặc None. Dựa trên cấu trúc bảng, các bảng được chia thành 4 nhóm: 1 nhóm tổng quát và 3 nhóm đặc thù tương ứng với 3 cấu trúc bảng riêng biệt (Dân số trung bình \& mật độ dân số năm 2025 theo địa phương; Số trường/lớp học theo năm học và loại hình; Tỷ lệ phòng học kiên cố theo năm, cấp học và loại trường).
+
+Trước khi trích xuất, nhóm xây dựng hệ thống quy tắc chuẩn hóa tên địa danh tiếng Việt, phân loại cấp hành chính và quản lý ánh xạ thay đổi địa giới hành chính Việt Nam. Bộ từ điển gồm hai thành phần chính: regions (6 vùng kinh tế - xã hội chuẩn) và provinces\_63 (danh mục 63 tỉnh/thành phố ánh xạ sang cặp (region\_name, canonical\_2026\_after\_merger), ví dụ "Vĩnh Phúc" ánh xạ sang ("Đồng bằng sông Hồng", "Phú Thọ")). Ngoài ra còn có bảng chuyển đổi dấu thanh kiểu cũ sang kiểu mới (ví dụ Hoà thành Hòa) và bảng alias gom các biến thể viết tắt, chính tả cũ và tên lịch sử (như TP.HCM, Hà Tây, Thừa Thiên Huế, ...).
+
+Ý tưởng chung của bộ trích xuất PDF là gom từ theo tọa độ (x, y), tự động phát hiện cột năm/năm học, lọc tiêu đề trang/chân trang/chú thích (header/footer/footnote), và ghép dữ liệu xuyên suốt nhiều trang thành DataFrame dạng chuẩn (long format). Cụ thể, với mỗi bảng, hàm đọc dòng tiêu đề cột trước để lưu tọa độ trục ngang tại tâm mỗi cột; sau đó gom nội dung từng dòng và căn cột dựa trên tọa độ tâm để tách các phần tử tương ứng. Mỗi bảng có một tọa độ ngưỡng chung để tách tiêu đề hàng và phần số liệu. Trong quá trình đọc, hệ thống đồng thời chuẩn hóa số theo cả chuẩn Việt Nam và tiếng Anh, loại bỏ chú thích và token rỗng, lọc các dòng (Tiếp theo) và dòng tiếng Anh, cũng như chuẩn hóa các nhãn năm có ký hiệu * hoặc chữ Sơ bộ và xử lý các khoảng năm bị ngắt dòng.
+
+Đối với các trang tính trong tệp Excel báo cáo, do cấu trúc giữa các sheet khác nhau, nhóm xây dựng 4 hàm bóc tách riêng (2 sheet có cùng cấu trúc dùng chung 1 hàm). Quy trình xử lý chung bỏ qua các dòng tiêu đề gộp ô, cột trống ngăn cách, cột nháp/công thức bên phải và phần ghi chú cuối bảng; đồng thời chuẩn hóa tiếng Việt, chuẩn hóa tên địa phương và bảo toàn ngữ cảnh nhóm phân loại (ví dụ các mục Phân theo...).
+
+\subsubsection{Lưu trữ dữ liệu}
+
+Nhóm lựa chọn lưu trữ dữ liệu trong cơ sở dữ liệu SQLite nhằm vừa tổ chức dữ liệu dưới dạng bảng quan hệ có cấu trúc thuận lợi cho tác tử truy vấn, vừa dễ dàng kiểm tra tính toán. Ngoài ra, SQLite hỗ trợ bảng ảo FTS5 phục vụ tìm kiếm toàn văn, giúp tác tử tìm bảng và hiểu ngữ cảnh câu hỏi hiệu quả hơn.
+
+Cơ sở dữ liệu được khởi tạo với 3 bảng hệ thống:
+\begin{itemize}
+  \item tables\_catalog: lưu siêu dữ liệu (metadata) của từng bảng thống kê, gồm table\_id, sql\_table, title, domain, unit, reporting\_period, scope, columns\_json (lưu cấu trúc trong trường hợp một cột có các cột con), source\_ref, retrieved\_at.
+  \item admin\_mapping: lưu bảng ánh xạ địa danh (63 tỉnh/thành phố ánh xạ sang cơ cấu 34 tỉnh/thành phố sau sáp nhập) kèm chỉ mục (index).
+  \item docs\_glossary: bảng ảo FTS5 phục vụ tìm kiếm toàn văn.
+\end{itemize}
+
+Các DataFrame sau trích xuất được làm sạch, xuất ra các tệp CSV dữ liệu sạch và nạp vào SQLite. Nếu bảng có cột dia\_phuong, hàm nạp sẽ chuẩn hóa tên địa phương và chèn thêm cột geo\_level (country / region / province / other) ngay sau dia\_phuong. Bảng ánh xạ admin\_mapping cũng được nạp đầy đủ gồm cấp cả nước, 6 vùng cùng nhãn song ngữ, 63 tỉnh kèm tên chuẩn hóa 2026 và kiểu thay đổi, các biến thể lịch sử/chính tả, cùng các quan sát địa lý thu được từ data\_audit.json. Trước mỗi lần nạp bảng, hàm tự động kiểm tra tồn tại bảng và tính an toàn của tên cột trước khi sinh câu lệnh SQL, đồng thời tự động tạo chỉ mục cho hai cột geo\_level và dia\_phuong. Hồ sơ chi tiết (Datasheet) của bộ dữ liệu thống kê này được trình bày tại Phụ lục~\ref{app:datasheet-1}.
+
+% ----------------------------------------------------------------------
+\subsection{D.2. Xây dựng bộ câu hỏi đánh giá (benchmark\_400.jsonl)}
+\label{subsec:d2-benchmark}
+
+Để đánh giá hệ thống một cách khách quan, nhóm xây dựng bộ sinh câu hỏi phân tích kinh tế - xã hội có đáp số kiểm chứng độc lập và mã kiểm định chạy trực tiếp trên cơ sở dữ liệu SQLite. Bộ đánh giá gồm tổng cộng 430 câu hỏi:
+\begin{itemize}
+  \item 30 câu hỏi hiệu chỉnh (dev/calibration): dùng để hiệu chỉnh ngưỡng phân loại nhị phân của Hybrid Verifier (trong Best-of-n), hiệu chỉnh số lượt mở rộng nút của MCTS-UCT và tinh chỉnh prompt (ReAct).
+  \item 400 câu hỏi kiểm thử độc lập (test): dùng để đánh giá cuối cùng.
+\end{itemize}
+Các câu hỏi được sinh tự động, sau đó rà soát chéo các mẫu câu hỏi giữa các thành viên và kiểm định thủ công ngẫu nhiên bởi người viết mã sinh câu hỏi.
+
+Cả 400 câu kiểm thử và 30 câu hiệu chỉnh đều phủ đều 4 nhóm phân tích: tăng trưởng, tỷ trọng, xếp hạng và tương quan (mỗi nhóm gồm 100 câu trong tập kiểm thử 400 câu). Mỗi nhóm được phân thành 3 mức độ khó (dễ, trung bình, khó) và có 3 kiểu đáp số:
+\begin{itemize}
+  \item dạng số: so khớp với sai số tương đối nhỏ hơn 0,1\%.
+  \item thực thể và danh sách thực thể: tên địa phương/thực thể được chuẩn hóa qua bảng admin\_mapping trước khi so khớp chính xác.
+\end{itemize}
+
+Quy trình thiết kế bộ sinh câu hỏi tự động bắt đầu từ việc chọn lọc các bảng dữ liệu đầu vào và xác định các cặp bảng có ý nghĩa thực tế để sinh câu hỏi tương quan. Với mỗi nhóm câu hỏi và mỗi mức độ khó, nhóm xây dựng 2-3 mẫu câu hỏi chuẩn, sau đó tham số hóa theo năm và tiêu chí (khu vực, tỉnh, nhóm, ngành). Đặc trưng của từng mức độ khó như sau:
+\begin{itemize}
+  \item mức dễ: gồm 1 bước tính toán và truy vấn trên 1 bảng (hoặc ghép trực tiếp 2 bảng cùng năm cho bài toán tương quan cơ bản), lọc đơn giản theo 1 điều kiện và áp dụng 1 phép tính chuẩn.
+  \item mức trung bình: gồm 2-3 bước tính toán, đòi hỏi các bước trung gian như tính trung bình nhiều năm, tính tốc độ tăng trưởng kép hàng năm (CAGR), chênh lệch phần trăm, xếp hạng top-k, lọc theo vùng thông qua admin\_mapping, hoặc ghép 2 bảng cùng/khác chỉ tiêu.
+  \item mức khó: yêu cầu từ 3 bước tính toán trở lên, phải ghép nhiều bảng thuộc các lĩnh vực khác nhau, tính chỉ tiêu dẫn xuất trước khi xếp hạng hoặc tính tương quan, hoặc bắt buộc sử dụng admin\_mapping để gộp 63 tỉnh sang cơ cấu 34 tỉnh hay tổng hợp theo vùng trước khi tính toán.
+\end{itemize}
+
+Toàn bộ câu hỏi được lưu trữ trong tệp benchmark\_400.jsonl, mỗi bản ghi gồm đầy đủ các trường: mã câu hỏi, nội dung câu hỏi, tập dữ liệu (split: kiểm thử hoặc hiệu chỉnh tham số), loại câu hỏi, mức độ khó, kiểu câu trả lời, đáp án, đơn vị, danh sách bảng cần truy xuất, mã tham chiếu (reference code), và cờ xác định có sử dụng admin\_mapping hay không. Hồ sơ chi tiết (Datasheet) của bộ câu hỏi đánh giá được trình bày tại Phụ lục~\ref{app:datasheet-2}.
