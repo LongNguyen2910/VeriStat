@@ -25,6 +25,11 @@ dev = [
     "ipykernel>=6.29.0",
 ]
 
+[project.optional-dependencies]
+demo = [
+    "streamlit>=1.40.0",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/veristat"]
 
