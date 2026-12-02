@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "veristat"
 version = "0.1.0"
 description = "VeriStat — Tác tử phân tích số liệu thống kê kinh tế - xã hội Việt Nam có đáp số kiểm chứng được (Đề tài 18)"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.14"
 dependencies = [
     "pymupdf>=1.24.0",
     "pdfplumber>=0.11.0",

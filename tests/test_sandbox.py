@@ -77,3 +77,30 @@ except Exception as e:
     res = tool.execute(code=code)
     assert res.success is False
     assert res.error_type == "AST_FORBIDDEN"
+
+
+def test_sandbox_executes_numpy_calculation():
+    tool = RunPythonTool()
+    code = """
+import numpy as np
+arr = np.array([100.0, 110.0, 121.0])
+cagr = ((arr[-1] / arr[0]) ** (1.0 / 2) - 1.0) * 100.0
+print(f"{cagr:.2f}")
+"""
+    res = tool.execute(code=code)
+    assert res.success is True, res.error
+    assert res.output == "10.00"
+
+
+def test_sandbox_autoprints_trailing_expression():
+    tool = RunPythonTool()
+    code = (
+        "revenue_2020 = 3966.2\n"
+        "revenue_2025 = 6739.7\n"
+        "n_years = 2025 - 2020\n"
+        "annual_growth_rate = (revenue_2025 / revenue_2020) ** (1 / n_years) - 1\n"
+        "annual_growth_rate * 100"
+    )
+    res = tool.execute(code=code)
+    assert res.success is True, res.error
+    assert float(res.output) == pytest.approx(11.18678971180036, rel=1e-9)

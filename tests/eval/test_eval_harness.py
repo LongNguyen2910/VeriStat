@@ -325,3 +325,72 @@ def test_verify_theory_c_numerical_and_monte_carlo():
     assert len(c3["rounds"]) == 2
     assert c3["rounds"][0]["selection_path"][0] == "root"
     assert c3["rounds"][1]["backprop_updates"][-1]["visits"] == 6
+
+
+def test_concurrent_collection_corrupt_tail_and_live_cli_smoke(tmp_path: Path):
+    import json
+
+    from veristat.eval.runner import load_checkpoint_ids
+
+    run_eval_mod = _load_script_module("scripts/run_eval.py", "run_eval_live_test")
+    questions = load_questions("data/benchmark/dev_30.jsonl")[:3]
+    q_file = tmp_path / "mini_dev.jsonl"
+    q_file.write_text(
+        "\n".join(json.dumps(q.to_dict(), ensure_ascii=False) for q in questions) + "\n",
+        encoding="utf-8",
+    )
+
+    # 1. Resilient read_jsonl with corrupt tail line
+    corrupt_jsonl = tmp_path / "corrupt.jsonl"
+    corrupt_jsonl.write_text('{"question_id":"A"}\n{"question_id":"B', encoding="utf-8")
+    assert load_checkpoint_ids(corrupt_jsonl) == {"A"}
+
+    # 2. Concurrent collect-pool (--mock-live, max_workers=3)
+    pool_path = tmp_path / "pool.jsonl"
+    cache_db = str(tmp_path / "cache.db")
+    pool_res = run_eval_mod.run_collect_pool_mode(
+        Path("data/processed/veristat.db"),
+        q_file,
+        pool_path,
+        vllm_url="http://localhost:8000/v1",
+        model="mock-qwen",
+        cache_db=cache_db,
+        pool_size=3,
+        max_workers=3,
+        seed=42,
+        mock_live=True,
+    )
+    assert pool_res["newly_processed"] == 3
+
+    # 3. Calibrate-dev mode
+    cal_res = run_eval_mod.run_calibrate_dev_mode(
+        Path("data/processed/veristat.db"),
+        q_file,
+        pool_path,
+        tmp_path / "eval_dev",
+        n_values=(2, 3),
+        seed=42,
+    )
+    assert "best_tau" in cal_res
+    assert set(cal_res["recommended_mcts_budgets"].keys()) == {"mcts_low", "mcts_mid", "mcts_high"}
+
+    # 4. Concurrent collect-mcts (--mock-live, max_workers=2)
+    mcts_path = tmp_path / "mcts_low.jsonl"
+    mcts_res = run_eval_mod.run_collect_mcts_mode(
+        Path("data/processed/veristat.db"),
+        q_file,
+        mcts_path,
+        vllm_url="http://localhost:8000/v1",
+        model="mock-qwen",
+        cache_db=cache_db,
+        method_name="mcts_low",
+        max_iterations=4,
+        max_depth=4,
+        branching_factor=2,
+        token_budget=1500,
+        max_workers=2,
+        seed=42,
+        mock_live=True,
+    )
+    assert mcts_res["newly_processed"] == 3
+    assert len(read_jsonl(mcts_path)) == 3

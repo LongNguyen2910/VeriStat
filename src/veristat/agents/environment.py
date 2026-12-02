@@ -4,6 +4,7 @@ and ReAct loop with Sơn's MCTS, Self-Consistency, and Best-of-n contracts.
 
 from __future__ import annotations
 
+import ast
 import csv
 import io
 import json
@@ -28,6 +29,51 @@ from veristat.agents.types import (
 )
 from veristat.data.schema import BenchmarkQuestion
 from veristat.tools.base import ToolRegistry
+
+
+_MAX_HISTORY_OBS_CHARS = 2200
+_MAX_TOTAL_PROMPT_CHARS = 10500
+_TABLE_ID_RE = re.compile(r"\b(NG\d{4}_T\d+|B\d{4}_S\d+|T\d{2}(?:_\d{4}_B\d+)?)\b", re.IGNORECASE)
+
+
+def _truncate_obs_text(text: str, max_chars: int = _MAX_HISTORY_OBS_CHARS) -> str:
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 80:
+        return text[:max_chars]
+    tail = min(180, max(30, max_chars // 4))
+    head = max(20, max_chars - tail - 36)
+    return text[:head] + "\n... [đã rút gọn quan sát] ...\n" + text[-tail:]
+
+
+def _extract_tool_kwargs(tool_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+    """Normalize common LLM parameter-name slips without hiding bad types."""
+    args = dict(raw_args) if isinstance(raw_args, dict) else {}
+    if tool_name == "run_python":
+        if "code" not in args:
+            for alias in ("script", "python_code", "python", "raw_input"):
+                if alias in args and isinstance(args[alias], str):
+                    args["code"] = args.pop(alias)
+                    break
+        allowed = {"code"}
+        return {k: v for k, v in args.items() if k in allowed}
+    if tool_name == "query_table":
+        if "sql" not in args:
+            for alias in ("query", "sql_query", "raw_input"):
+                if alias in args and isinstance(args[alias], str):
+                    args["sql"] = args.pop(alias)
+                    break
+        allowed = {"sql"}
+        return {k: v for k, v in args.items() if k in allowed}
+    if tool_name == "search_docs":
+        if "query" not in args:
+            for alias in ("keywords", "keyword", "term", "raw_input"):
+                if alias in args and isinstance(args[alias], str):
+                    args["query"] = args.pop(alias)
+                    break
+        allowed = {"query", "top_k"}
+        return {k: v for k, v in args.items() if k in allowed}
+    return args
 
 
 class VeriStatStepEnvironment:
@@ -60,17 +106,60 @@ class VeriStatStepEnvironment:
         messages.append({"role": "user", "content": user_msg})
 
         for step in history:
-            assistant_content = json.dumps(
-                {
-                    "thought": step.action.thought,
-                    "action": step.action.tool_name,
-                    "action_input": step.action.tool_args,
-                },
-                ensure_ascii=False,
-            )
+            if isinstance(step.action.tool_args, dict) and (
+                "_format_error" in step.action.tool_args
+                or "_unknown_tool" in step.action.tool_args
+            ):
+                assistant_content = step.action.raw_text[:800] or step.action.thought
+            else:
+                assistant_content = json.dumps(
+                    {
+                        "thought": step.action.thought,
+                        "action": step.action.tool_name,
+                        "action_input": step.action.tool_args,
+                    },
+                    ensure_ascii=False,
+                )
             messages.append({"role": "assistant", "content": assistant_content})
-            obs_text = step.observation.output if step.observation else ""
+            obs_raw = step.observation.output if step.observation else ""
+            obs_text = _truncate_obs_text(obs_raw if isinstance(obs_raw, str) else str(obs_raw))
             messages.append({"role": "user", "content": f"Observation: {obs_text}"})
+
+        # Enforce total prompt character budget so Vietnamese text stays safely within T4 8192-token limit
+        def _total_chars(msgs: list[dict[str, str]]) -> int:
+            return sum(len(m.get("content", "")) for m in msgs)
+
+        # Indices of observation messages (user turns at index 3, 5, ..., leaving system[0] and question[1])
+        obs_indices = [i for i in range(3, len(messages), 2)]
+        asst_indices = [i for i in range(2, len(messages), 2)]
+
+        # Phase 1: compress older observations (preserve most recent obs last)
+        for cap in (600, 280):
+            if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                break
+            for idx in obs_indices[:-1]:
+                messages[idx]["content"] = "Observation: " + _truncate_obs_text(
+                    messages[idx]["content"].removeprefix("Observation: "), cap
+                )
+                if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                    break
+
+        # Phase 2: compress older assistant turns if still over budget
+        if _total_chars(messages) > _MAX_TOTAL_PROMPT_CHARS:
+            for idx in asst_indices[:-1]:
+                content = messages[idx]["content"]
+                if len(content) > 400:
+                    messages[idx]["content"] = content[:360] + "... [rút gọn]"
+                if _total_chars(messages) <= _MAX_TOTAL_PROMPT_CHARS:
+                    break
+
+        # Phase 3: trim even the latest observation if a giant output pushed total chars over budget
+        if _total_chars(messages) > _MAX_TOTAL_PROMPT_CHARS and obs_indices:
+            last_idx = obs_indices[-1]
+            excess = _total_chars(messages) - _MAX_TOTAL_PROMPT_CHARS
+            cur = messages[last_idx]["content"].removeprefix("Observation: ")
+            target_len = max(160, len(cur) - excess - 20)
+            messages[last_idx]["content"] = "Observation: " + _truncate_obs_text(cur, target_len)
 
         return messages
 
@@ -85,17 +174,18 @@ class VeriStatStepEnvironment:
     ) -> list[ToolAction]:
         """Propose k candidate actions from the current trajectory state."""
         messages = self._build_messages(question, history)
+        total_chars = sum(len(m.get("content", "")) for m in messages)
+        est_tokens = max(1, total_chars // 2)
+        req_max_tokens = min(1024, max(256, 7900 - est_tokens))
         actions: list[ToolAction] = []
 
         for i in range(max(1, k)):
             step_seed = (seed + i * 17) if seed is not None else None
-            # When k=1 and temperature==0, deterministic greedy
-            temp = temperature if k > 1 else 0.0
             resp = self.llm.generate(
                 messages,
-                temperature=temp,
+                temperature=temperature,
                 seed=step_seed,
-                max_tokens=1024,
+                max_tokens=req_max_tokens,
             )
 
             parsed: AgentAction = parse_agent_action(resp.text)
@@ -105,18 +195,22 @@ class VeriStatStepEnvironment:
                 thought = "Tổng hợp kết quả và đưa ra đáp số cuối cùng."
             elif parsed.tool_call is not None:
                 raw_name = parsed.tool_call.tool_name
-                # Normalize tool name
                 if raw_name in ("search_docs", "query_table", "run_python", "final_answer"):
                     tool_name = raw_name  # type: ignore[assignment]
+                    tool_args = {
+                        k: v
+                        for k, v in parsed.tool_call.tool_input.items()
+                        if not str(k).startswith("_")
+                    }
+                    thought = parsed.tool_call.raw_thought or "Thực thi công cụ phân tích."
                 else:
                     tool_name = "search_docs"
-                tool_args = parsed.tool_call.tool_input
-                thought = parsed.tool_call.raw_thought or "Thực thi công cụ phân tích."
+                    tool_args = {"_unknown_tool": raw_name}
+                    thought = f"Công cụ '{raw_name}' không hợp lệ."
             else:
-                domain_val = getattr(question, "domain", getattr(question, "category", "thống kê"))
                 tool_name = "search_docs"
-                tool_args = {"query": str(domain_val)}
-                thought = f"Định dạng trả về chưa chuẩn, tìm kiếm lại thông tin lĩnh vực {domain_val}."
+                tool_args = {"_format_error": True}
+                thought = "Đầu ra không đúng định dạng JSON chuẩn."
 
             actions.append(
                 ToolAction(
@@ -149,6 +243,35 @@ class VeriStatStepEnvironment:
                 latency_s=0.0,
             )
 
+        if isinstance(action.tool_args, dict) and action.tool_args.get("_format_error"):
+            return StepObservation(
+                output=(
+                    "[FORMAT_ERROR] Đầu ra không chứa khối JSON hợp lệ. "
+                    "Hãy trả về duy nhất 1 JSON gồm 'thought', 'action', 'action_input'."
+                ),
+                ok=False,
+                error="FORMAT_ERROR",
+                safety_violation=False,
+                queried_tables=(),
+                computed_values=(),
+                latency_s=0.0,
+            )
+
+        if isinstance(action.tool_args, dict) and "_unknown_tool" in action.tool_args:
+            bad_name = action.tool_args["_unknown_tool"]
+            return StepObservation(
+                output=(
+                    f"[TOOL_NOT_FOUND] Công cụ '{bad_name}' không tồn tại. "
+                    "Chỉ dùng: search_docs, query_table, run_python, hoặc finish."
+                ),
+                ok=False,
+                error="TOOL_NOT_FOUND",
+                safety_violation=False,
+                queried_tables=(),
+                computed_values=(),
+                latency_s=0.0,
+            )
+
         tool = self.tools.get(action.tool_name)
         if tool is None:
             return StepObservation(
@@ -162,7 +285,19 @@ class VeriStatStepEnvironment:
             )
 
         t0 = time.perf_counter()
-        result = tool.execute(**action.tool_args)
+        try:
+            tool_kwargs = _extract_tool_kwargs(action.tool_name, action.tool_args)
+            result = tool.execute(**tool_kwargs)
+        except Exception as e:
+            return StepObservation(
+                output=f"[INVALID_ARGS] Tham số cho '{action.tool_name}' không hợp lệ: {e}",
+                ok=False,
+                error=f"INVALID_ARGS: {e}",
+                safety_violation=False,
+                queried_tables=(),
+                computed_values=(),
+                latency_s=time.perf_counter() - t0,
+            )
         elapsed = time.perf_counter() - t0
 
         safety_violation = (
@@ -173,15 +308,15 @@ class VeriStatStepEnvironment:
         queried_tables: list[str] = []
         computed_values: list[Any] = []
 
-        # 1. Enrich queried tables
-        if action.tool_name == "query_table":
+        # 1. Enrich queried tables only for successful query_table executions
+        if result.success and action.tool_name == "query_table":
             if "tables" in result.metadata:
                 queried_tables.extend(result.metadata["tables"])
             elif "verified_tables" in result.metadata:
                 queried_tables.extend(result.metadata["verified_tables"])
             # Also extract direct mentions in SQL query
-            sql_text = str(action.tool_args.get("sql", ""))
-            tid_matches = re.findall(r"\b(NG\d{4}_T\d+|T\d{2})\b", sql_text, re.IGNORECASE)
+            sql_text = str(tool_kwargs.get("sql", ""))
+            tid_matches = _TABLE_ID_RE.findall(sql_text)
             for m in tid_matches:
                 m_upper = m.upper()
                 if m_upper not in queried_tables:
@@ -194,8 +329,16 @@ class VeriStatStepEnvironment:
             elif action.tool_name == "query_table":
                 computed_values.extend(self._extract_table_values(result.output))
 
+        if result.success:
+            if action.tool_name == "run_python" and not str(result.output).strip():
+                obs_out = "(Mã chạy thành công nhưng không in gì ra stdout; hãy dùng print(...) để in đáp số.)"
+            else:
+                obs_out = result.output
+        else:
+            obs_out = f"[{result.error_type or 'ERROR'}] {result.error}"
+
         return StepObservation(
-            output=result.output if result.success else f"[{result.error_type or 'ERROR'}] {result.error}",
+            output=obs_out,
             ok=result.success,
             error=result.error if not result.success else None,
             safety_violation=safety_violation,
@@ -211,14 +354,29 @@ class VeriStatStepEnvironment:
             line_str = line.strip()
             if not line_str:
                 continue
-            # Try JSON parsing
-            try:
-                parsed = json.loads(line_str)
-                if isinstance(parsed, (int, float, str, list)):
-                    values.append(parsed)
-            except Exception:
-                pass
-            # Try float/int
+            parsed_structured = False
+            # Try JSON parsing, then ast.literal_eval (handles Python single-quoted lists)
+            for candidate in (line_str, line_str.split("=", 1)[-1].strip() if "=" in line_str else ""):
+                if not candidate:
+                    continue
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, (int, float, str, list)):
+                        values.append(parsed)
+                        parsed_structured = True
+                        break
+                except Exception:
+                    pass
+                try:
+                    lit = ast.literal_eval(candidate)
+                    if isinstance(lit, (int, float, str, list, tuple)):
+                        values.append(list(lit) if isinstance(lit, tuple) else lit)
+                        parsed_structured = True
+                        break
+                except Exception:
+                    pass
+
+            # Try float/int directly
             try:
                 val = float(line_str)
                 values.append(val)
@@ -232,16 +390,18 @@ class VeriStatStepEnvironment:
                     values.append(float(nm))
                 except ValueError:
                     pass
-            # Also append stripped line as string candidate
-            values.append(line_str)
+            # Append stripped line as string candidate if not purely a structured list
+            if not parsed_structured:
+                values.append(line_str)
 
         return values
 
     def _extract_table_values(self, csv_text: str) -> list[Any]:
-        """Extract cell values from CSV table output."""
+        """Extract cell values from CSV table output, ignoring comment footer lines."""
         values: list[Any] = []
         try:
-            reader = csv.reader(io.StringIO(csv_text))
+            data_lines = [ln for ln in csv_text.splitlines() if not ln.lstrip().startswith("#")]
+            reader = csv.reader(io.StringIO("\n".join(data_lines)))
             for row in reader:
                 for cell in row:
                     cell_clean = cell.strip()
@@ -328,14 +488,26 @@ class VeriStatStepEnvironment:
                 terminated_reason = "token_budget"
                 break
 
-            # 1. Propose single action
-            proposals = self.propose_actions(
-                question,
-                tuple(history),
-                k=1,
-                temperature=temperature,
-                seed=seed,
-            )
+            # 1. Propose single action with step-indexed seed
+            step_seed = (seed + step_idx * 31) if seed is not None else None
+            try:
+                proposals = self.propose_actions(
+                    question,
+                    tuple(history),
+                    k=1,
+                    temperature=temperature,
+                    seed=step_seed,
+                )
+            except RuntimeError as exc:
+                msg = str(exc)
+                if (
+                    "maximum context length" in msg
+                    or "input_tokens" in msg
+                    or "HTTP error 400" in msg
+                ):
+                    terminated_reason = "token_budget"
+                    break
+                raise
             if not proposals:
                 terminated_reason = "error"
                 break

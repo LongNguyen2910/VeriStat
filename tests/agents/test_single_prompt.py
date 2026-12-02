@@ -87,11 +87,26 @@ def test_parse_single_prompt_response_formats() -> None:
     assert fa3.parse_ok
     assert fa3.answer == "Hà Nội"
 
-    # 4. Fallback regex number
+    # 4. Fallback regex number (including negative numbers)
     text4 = "Theo số liệu thống kê, đáp án là 105.75% so với năm trước."
     fa4 = parse_single_prompt_response(text4)
     assert fa4.parse_ok
     assert fa4.answer == 105.75
+
+    fa_neg = parse_single_prompt_response("Tốc độ tăng trưởng giảm -3.25% trong kỳ.")
+    assert fa_neg.parse_ok
+    assert fa_neg.answer == -3.25
+
+    # 5. Finish action with null/string cited_tables should not crash
+    text5 = json.dumps({
+        "thought": "Xong",
+        "action": "finish",
+        "action_input": {"value": 12.0, "unit": "%", "cited_tables": None},
+    })
+    fa5 = parse_single_prompt_response(text5)
+    assert fa5.parse_ok
+    assert fa5.answer == 12.0
+    assert fa5.cited_tables == ()
 
 
 def test_run_single_prompt_and_trajectory(tmp_path: Path) -> None:

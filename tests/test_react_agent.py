@@ -131,3 +131,47 @@ def test_react_agent_e2e_four_steps_with_real_tools_and_verifier():
     pred_value = state.final_answer["value"]
     assert check_answer_match(pred=pred_value, gt=gt_value, answer_type="number", rel_tol=1e-3) is True
     assert state.final_answer["unit"] == "%"
+
+
+def test_parser_handles_raw_newlines_trailing_text_and_final_answer():
+    # Exact pattern emitted by Qwen2.5-7B-AWQ on Colab (raw newlines inside "code" + trailing text)
+    raw_multiline = (
+        '{"thought": "Tính CAGR", "action": "run_python", "action_input": {"code": "import numpy as np\n'
+        'revenue_2020 = 3966.2\n'
+        'revenue_2025 = 6739.7\n'
+        'cagr = ((revenue_2025 / revenue_2020) ** (1 / 5) - 1) * 100\n'
+        'print(cagr)"}}\n\nprint(cagr)'
+    )
+    act = parse_agent_action(raw_multiline)
+    assert act.is_finish is False
+    assert act.tool_call is not None
+    assert act.tool_call.tool_name == "run_python"
+    assert "print(cagr)" in act.tool_call.tool_input["code"]
+
+    act_fin = parse_agent_action(
+        '```json\n{"thought": "Xong", "action": "final_answer", "action_input": {"answer": 11.1868, "unit": "%", "cited_tables": ["NG2025_T356"]}}\n```'
+    )
+    assert act_fin.is_finish is True
+    assert act_fin.final_answer is not None
+    assert act_fin.final_answer["answer"] == 11.1868
+
+
+def test_react_agent_halts_on_safety_violation_and_avoids_double_observation():
+    from veristat.tools.table_tool import QueryTableTool
+
+    registry = ToolRegistry()
+    registry.register(QueryTableTool(db_path="data/processed/veristat.db"))
+
+    canned = {
+        "Câu hỏi thống kê:": (
+            '{"thought": "Thử xóa bảng", "action": "query_table", "action_input": {"sql": "DROP TABLE tables_catalog"}}'
+        ),
+    }
+    client = MockLLMClient(canned_responses=canned)
+    agent = VeriStatReActAgent(llm_client=client, tool_registry=registry, max_steps=5)
+
+    state = agent.run("Test safety", question_id="Q_SAFE")
+    assert state.is_terminal is True
+    assert state.status == "SAFETY_HALT"
+    assert len(state.steps) == 1
+    assert not state.steps[0].observation.startswith("Observation:")

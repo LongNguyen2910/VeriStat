@@ -13,39 +13,37 @@ def parse_agent_action(raw_text: str) -> AgentAction:
     """Parse LLM output into an AgentAction.
 
     Priority:
-    1. Direct or embedded JSON object with "action" and "action_input".
+    1. Direct or embedded JSON object with "action" and "action_input" (supports raw newlines via strict=False).
     2. Markdown block parsing fallback (Thought: ... Action: ... Action Input: ...).
     """
     cleaned = raw_text.strip()
 
-    # 1. Try JSON extraction
-    json_candidate = _extract_json_candidate(cleaned)
-    if json_candidate is not None:
+    # 1. Try JSON extraction across markdown fence and balanced outermost object
+    for json_candidate in _extract_json_candidates(cleaned):
         try:
-            data = json.loads(json_candidate)
-            if isinstance(data, dict) and "action" in data:
-                action_name = str(data["action"]).strip()
-                action_input = data.get("action_input", {})
-                thought = str(data.get("thought", "")).strip()
-
-                if action_name.lower() == "finish":
-                    return AgentAction(
-                        is_finish=True,
-                        final_answer=action_input if isinstance(action_input, dict) else {"value": action_input},
-                        raw_text=raw_text,
-                    )
-                else:
-                    return AgentAction(
-                        is_finish=False,
-                        tool_call=ToolCall(
-                            tool_name=action_name,
-                            tool_input=action_input if isinstance(action_input, dict) else {"param": action_input},
-                            raw_thought=thought,
-                        ),
-                        raw_text=raw_text,
-                    )
+            data = json.loads(json_candidate, strict=False)
         except json.JSONDecodeError:
-            pass
+            continue
+        if isinstance(data, dict) and "action" in data:
+            action_name = str(data["action"]).strip()
+            action_input = data.get("action_input", {})
+            thought = str(data.get("thought", "")).strip()
+
+            if action_name.lower() in ("finish", "final_answer"):
+                return AgentAction(
+                    is_finish=True,
+                    final_answer=action_input if isinstance(action_input, dict) else {"value": action_input},
+                    raw_text=raw_text,
+                )
+            return AgentAction(
+                is_finish=False,
+                tool_call=ToolCall(
+                    tool_name=action_name,
+                    tool_input=action_input if isinstance(action_input, dict) else {"param": action_input},
+                    raw_thought=thought,
+                ),
+                raw_text=raw_text,
+            )
 
     # 2. Fallback: Regex extraction for Thought: ... Action: ... Action Input: ...
     thought_match = re.search(r"Thought:\s*(.*?)(?=Action:|$)", cleaned, re.DOTALL | re.IGNORECASE)
@@ -57,14 +55,14 @@ def parse_agent_action(raw_text: str) -> AgentAction:
         thought_str = thought_match.group(1).strip() if thought_match else ""
         input_str = input_match.group(1).strip() if input_match else "{}"
 
-        # Try parsing input_str as JSON
+        # Try parsing input_str as JSON (allowing unescaped control chars / newlines)
         try:
-            parsed_input = json.loads(input_str)
+            parsed_input = json.loads(input_str, strict=False)
         except Exception:
             # If plain string or code block
             parsed_input = {"raw_input": input_str}
 
-        if act_name.lower() == "finish":
+        if act_name.lower() in ("finish", "final_answer"):
             return AgentAction(
                 is_finish=True,
                 final_answer=parsed_input if isinstance(parsed_input, dict) else {"value": parsed_input},
@@ -89,14 +87,8 @@ def parse_agent_action(raw_text: str) -> AgentAction:
     )
 
 
-def _extract_json_candidate(text: str) -> str | None:
-    """Find the outermost JSON object within text, including within markdown code blocks."""
-    # Strip markdown block ```json ... ```
-    md_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if md_match:
-        return md_match.group(1)
-
-    # Look for raw balanced curly brackets
+def _extract_balanced_json(text: str) -> str | None:
+    """Find the first balanced `{...}` object in `text` (respecting JSON strings)."""
     start_idx = text.find("{")
     if start_idx == -1:
         return None
@@ -122,3 +114,26 @@ def _extract_json_candidate(text: str) -> str | None:
         escape = False
 
     return None
+
+
+def _extract_json_candidates(text: str) -> list[str]:
+    """Return candidate JSON strings from markdown fences and balanced outer braces."""
+    candidates: list[str] = []
+    md_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    if md_match:
+        inner = md_match.group(1)
+        balanced_in_fence = _extract_balanced_json(inner)
+        if balanced_in_fence:
+            candidates.append(balanced_in_fence)
+        candidates.append(inner)
+
+    balanced = _extract_balanced_json(text)
+    if balanced and balanced not in candidates:
+        candidates.append(balanced)
+    return candidates
+
+
+def _extract_json_candidate(text: str) -> str | None:
+    """Backwards-compatible single-candidate helper."""
+    cands = _extract_json_candidates(text)
+    return cands[0] if cands else None

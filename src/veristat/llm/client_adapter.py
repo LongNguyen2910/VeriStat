@@ -4,7 +4,6 @@ with Sơn's typed Protocol `veristat.agents.types.LLMClient`.
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 

@@ -219,3 +219,18 @@ def test_score_intermediate_state_ordering():
 
     assert s_good > s_empty > s_err
     assert s_dup < score_intermediate_state([search_ok, query_ok], VALID_TABLES)
+
+
+def test_verify_tier2_returns_fallback_on_llm_runtime_error():
+    from veristat.verifier.tier2_llm import verify_tier2
+
+    class _FailingLLM:
+        def generate(self, messages, *, temperature=0.0, max_tokens=512, seed=None, logprobs=False):
+            raise RuntimeError("VLLMClient fatal HTTP error 400: prompt too long")
+
+    q = make_question(answer_type="number", ground_truth=10.0)
+    traj = make_trajectory(answer=10.0, queried_tables=("NG2025_T017",), py_values=(10.0,))
+    res = verify_tier2(_FailingLLM(), q, traj, seed=42)
+    assert res.parse_fallback is True
+    assert res.score == pytest.approx(0.5)
+    assert res.verdict == "unknown"

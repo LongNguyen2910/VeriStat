@@ -42,7 +42,7 @@ class QueryTableTool(BaseTool):
         self.db_path = Path(db_path)
 
     def execute(self, **kwargs: Any) -> ToolResult:
-        sql = kwargs.get("sql", "").strip()
+        sql = str(kwargs.get("sql") or "").strip()
         if not sql:
             return ToolResult(
                 tool_name=self.name,
@@ -77,15 +77,18 @@ class QueryTableTool(BaseTool):
                 error_type="SQL_SYNTAX",
             )
 
-        # 2. Limit row count (maximum 200)
-        has_limit = re.search(r"\bLIMIT\s+(\d+)", cleaned_sql, re.IGNORECASE)
+        # 2. Limit row count (maximum 200) — only adjust trailing top-level LIMIT
+        has_limit = re.search(r"\bLIMIT\s+(\d+)(\s+OFFSET\s+\d+)?\s*$", cleaned_sql, re.IGNORECASE)
         if not has_limit:
             executed_sql = f"{cleaned_sql} LIMIT 200"
         else:
             limit_val = int(has_limit.group(1))
             if limit_val > 200:
                 executed_sql = re.sub(
-                    r"\bLIMIT\s+\d+", "LIMIT 200", cleaned_sql, flags=re.IGNORECASE
+                    r"\bLIMIT\s+\d+(\s+OFFSET\s+\d+)?\s*$",
+                    lambda m: f"LIMIT 200{m.group(1) or ''}",
+                    cleaned_sql,
+                    flags=re.IGNORECASE,
                 )
             else:
                 executed_sql = cleaned_sql
@@ -120,8 +123,15 @@ class QueryTableTool(BaseTool):
         metadata["row_count"] = len(df)
         metadata["truncated"] = len(df) >= 200
 
-        # Format output as readable CSV format
+        # Format output as readable CSV format and append unit metadata footer
         output_csv = df.to_csv(index=False)
+        units_info = metadata.get("units") or {}
+        if units_info:
+            unit_parts = [
+                f"{info['title']} -> đơn vị: {info['unit']}, phạm vi: {info['scope']}"
+                for info in units_info.values()
+            ]
+            output_csv = output_csv.rstrip("\n") + "\n# Metadata đơn vị: " + "; ".join(unit_parts) + "\n"
         return ToolResult(
             tool_name=self.name,
             success=True,
@@ -131,7 +141,7 @@ class QueryTableTool(BaseTool):
 
     def _extract_table_names(self, sql: str) -> list[str]:
         """Extract candidate table identifiers from FROM and JOIN clauses."""
-        pattern = re.compile(r"\b(?:FROM|JOIN)\s+([a-zA-Z0-9_]+)", re.IGNORECASE)
+        pattern = re.compile(r'\b(?:FROM|JOIN)\s+["\'`]?([a-zA-Z0-9_]+)["\'`]?', re.IGNORECASE)
         matches = pattern.findall(sql)
         # Deduplicate while preserving order
         seen = set()
@@ -151,11 +161,13 @@ class QueryTableTool(BaseTool):
 
         try:
             conn = open_readonly(self.db_path)
-            cursor = conn.cursor()
-            placeholders = ",".join("?" for _ in table_names)
-            query = f"SELECT table_id, sql_table, unit, scope, title FROM tables_catalog WHERE table_id IN ({placeholders}) OR sql_table IN ({placeholders})"
-            rows = cursor.execute(query, table_names + table_names).fetchall()
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                placeholders = ",".join("?" for _ in table_names)
+                query = f"SELECT table_id, sql_table, unit, scope, title FROM tables_catalog WHERE table_id IN ({placeholders}) OR sql_table IN ({placeholders})"
+                rows = cursor.execute(query, table_names + table_names).fetchall()
+            finally:
+                conn.close()
 
             found_tables = []
             units = {}

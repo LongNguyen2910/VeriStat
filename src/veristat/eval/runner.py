@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -45,14 +48,19 @@ def load_table_domain_map(db_path: Path | str) -> dict[str, str]:
 
 
 def read_jsonl(path: Path | str) -> list[dict[str, Any]]:
-    """Read all non-empty JSON lines from `path` (returns [] if missing)."""
+    """Read all valid non-empty JSON lines from `path`, skipping corrupt lines."""
     p = Path(path)
     if not p.exists():
         return []
     records: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            records.append(json.loads(line))
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            records.append(json.loads(stripped))
+        except json.JSONDecodeError:
+            continue
     return records
 
 
@@ -66,12 +74,13 @@ def load_checkpoint_ids(path: Path | str, key: str = "question_id") -> set[str]:
 
 
 def append_jsonl_record(path: Path | str, payload: dict[str, Any]) -> None:
-    """Append one JSON record immediately to disk for crash-safe checkpointing."""
+    """Append one JSON record immediately to disk with flush + fsync."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(payload, ensure_ascii=False) + "\n")
         f.flush()
+        os.fsync(f.fileno())
 
 
 def collect_trajectory_pool(
@@ -85,13 +94,16 @@ def collect_trajectory_pool(
     seed: int = 42,
     max_steps: int = 8,
     max_seconds: float = 60.0,
+    max_workers: int = 1,
+    progress_every: int = 2,
 ) -> int:
     """Sample `pool_size` ReAct trajectories per question and verify, with resume."""
     done_ids = load_checkpoint_ids(out_jsonl)
-    processed = 0
-    for q_idx, q in enumerate(questions):
-        if q.question_id in done_ids:
-            continue
+    pending = [(q_idx, q) for q_idx, q in enumerate(questions) if q.question_id not in done_ids]
+    if not pending:
+        return 0
+
+    def _collect_one(q_idx: int, q: BenchmarkQuestion) -> dict[str, Any]:
         trajs: list[dict[str, Any]] = []
         vers: list[dict[str, Any]] = []
         for k in range(pool_size):
@@ -106,17 +118,36 @@ def collect_trajectory_pool(
             ver = verifier.verify(q, traj, seed=item_seed)
             trajs.append(traj.to_dict())
             vers.append(ver.to_dict())
+        return {
+            "question_id": q.question_id,
+            "trajectories": trajs,
+            "verifications": vers,
+        }
 
-        append_jsonl_record(
-            out_jsonl,
-            {
-                "question_id": q.question_id,
-                "trajectories": trajs,
-                "verifications": vers,
-            },
-        )
-        done_ids.add(q.question_id)
-        processed += 1
+    processed = 0
+    total_pending = len(pending)
+    write_lock = threading.Lock()
+
+    if max_workers <= 1:
+        for q_idx, q in pending:
+            payload = _collect_one(q_idx, q)
+            append_jsonl_record(out_jsonl, payload)
+            done_ids.add(q.question_id)
+            processed += 1
+            if progress_every > 0 and (processed % progress_every == 0 or processed == total_pending):
+                print(f"[collect-pool] {processed}/{total_pending} questions completed", flush=True)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_map = {pool.submit(_collect_one, q_idx, q): q for q_idx, q in pending}
+            for fut in concurrent.futures.as_completed(future_map):
+                q = future_map[fut]
+                payload = fut.result()
+                with write_lock:
+                    append_jsonl_record(out_jsonl, payload)
+                    done_ids.add(q.question_id)
+                    processed += 1
+                    if progress_every > 0 and (processed % progress_every == 0 or processed == total_pending):
+                        print(f"[collect-pool] {processed}/{total_pending} questions completed", flush=True)
     return processed
 
 
@@ -134,13 +165,16 @@ def collect_mcts_runs(
     token_budget: int | None = None,
     seed: int = 42,
     rel_tol: float = 1e-3,
+    max_workers: int = 1,
+    progress_every: int = 2,
 ) -> int:
     """Run MCTS-UCT across `questions` and checkpoint `EvalRecord`s per question."""
     done_ids = load_checkpoint_ids(out_jsonl)
-    processed = 0
-    for q_idx, q in enumerate(questions):
-        if q.question_id in done_ids:
-            continue
+    pending = [(q_idx, q) for q_idx, q in enumerate(questions) if q.question_id not in done_ids]
+    if not pending:
+        return 0
+
+    def _run_one(q_idx: int, q: BenchmarkQuestion) -> dict[str, Any]:
         res = run_mcts(
             env,
             verifier,
@@ -165,9 +199,32 @@ def collect_mcts_runs(
             calls_saved=0,
             rel_tol=rel_tol,
         )
-        append_jsonl_record(out_jsonl, rec.to_dict())
-        done_ids.add(q.question_id)
-        processed += 1
+        return rec.to_dict()
+
+    processed = 0
+    total_pending = len(pending)
+    write_lock = threading.Lock()
+
+    if max_workers <= 1:
+        for q_idx, q in pending:
+            payload = _run_one(q_idx, q)
+            append_jsonl_record(out_jsonl, payload)
+            done_ids.add(q.question_id)
+            processed += 1
+            if progress_every > 0 and (processed % progress_every == 0 or processed == total_pending):
+                print(f"[collect-mcts:{method_name}] {processed}/{total_pending} questions completed", flush=True)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_map = {pool.submit(_run_one, q_idx, q): q for q_idx, q in pending}
+            for fut in concurrent.futures.as_completed(future_map):
+                q = future_map[fut]
+                payload = fut.result()
+                with write_lock:
+                    append_jsonl_record(out_jsonl, payload)
+                    done_ids.add(q.question_id)
+                    processed += 1
+                    if progress_every > 0 and (processed % progress_every == 0 or processed == total_pending):
+                        print(f"[collect-mcts:{method_name}] {processed}/{total_pending} questions completed", flush=True)
     return processed
 
 

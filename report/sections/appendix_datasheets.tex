@@ -1,0 +1,85 @@
+\subsection{Datasheet bộ dữ liệu thống kê trích xuất}
+\label{app:datasheet-1}
+
+Phần này trình bày hồ sơ dữ liệu cho cơ sở dữ liệu thống kê trích xuất từ Niên giám Thống kê 2025 và Biểu số liệu Kinh tế -- Xã hội tháng 10/2026 theo khung Datasheets for Datasets.
+
+\subsubsection*{Motivation}
+\begin{itemize}
+  \item Cung cấp bộ dữ liệu có cấu trúc được số hóa từ Niên giám Thống kê 2025 và Báo cáo tình hình kinh tế -- xã hội do Cục Thống kê Việt Nam biên soạn, nhằm đánh giá năng lực suy luận định lượng, sử dụng công cụ (tool-use) và khả năng tự kiểm chứng của các tác tử LLM (ReAct, MCTS + Verifier) trên dữ liệu thống kê tiếng Việt thực tế.
+  \item Khắc phục khoảng trống dữ liệu tiếng Việt chuẩn hóa, khi các ấn phẩm thống kê chính thức thường được phát hành dưới dạng PDF hoặc Excel nhiều tầng tiêu đề (multi-level header), chưa sẵn sàng cho truy vấn SQL hoặc đánh giá tự động tác tử AI.
+  \item Bộ dữ liệu do Nhóm 3 xây dựng.
+\end{itemize}
+
+\subsubsection*{Composition}
+\begin{itemize}
+  \item Gồm 32 bảng dữ liệu (tổng cộng 6.968 dòng) thuộc 5 lĩnh vực: dân số (6 bảng), lao động (6 bảng), doanh nghiệp (8 bảng), giáo dục (6 bảng) và y tế (6 bảng).
+  \item Trong đó có 27 bảng trích xuất từ Niên giám Thống kê 2025 và 5 bảng từ Biểu số liệu Kinh tế -- Xã hội tháng 10/2026.
+  \item Bộ dữ liệu không bao phủ toàn bộ các tiêu chí thống kê và lĩnh vực trong ấn phẩm gốc mà tập trung vào 5 lĩnh vực trọng tâm nêu trên.
+  \item Có 6 bảng tồn tại giá trị khuyết (NG2025\_T331, NG2025\_T332, NG2025\_T335, NG2025\_T339, NG2025\_T340, NG2025\_T341) do ấn phẩm gốc không công bố.
+\end{itemize}
+
+\subsubsection*{Collection Process}
+\begin{itemize}
+  \item Dữ liệu được trích xuất tự động bằng các kịch bản Python hoàn toàn từ 2 tài liệu thống kê chính thức của Cục Thống kê Việt Nam:
+  \begin{enumerate}
+    \item Niên giám Thống kê Toàn quốc 2025 (tệp PDF gồm 1.557 trang, 14 chương mục; quét tự động 173 bảng thuộc các chương chính và lựa chọn có kiểm định 27 bảng).
+    \item Biểu số liệu Kinh tế -- Xã hội tháng 10 năm 2026 (tệp Excel gồm 20 trang tính; lựa chọn 5 trang tính trọng tâm thuộc lĩnh vực Lao động và Doanh nghiệp, đã áp dụng cơ cấu 34 tỉnh/thành phố mới).
+  \end{enumerate}
+  \item Thời điểm thu thập: từ ngày 22/11/2026. Trong đó, Niên giám Thống kê 2025 được công bố ngày 30/06/2026, còn Biểu số liệu Kinh tế -- Xã hội tháng 10/2026 được tham chiếu kỳ tháng 10/2026 và công bố ngày 03/11/2026.
+\end{itemize}
+
+\subsubsection*{Preprocessing / Cleaning / Labeling}
+\begin{itemize}
+  \item Chuẩn hóa số thực: chuyển đổi định dạng dấu phẩy thập phân (ví dụ 102345,3 thành 102345.3), loại bỏ ký hiệu chú thích (*), và xử lý các ký hiệu giá trị khuyết (.., ..., -, --, x, Sơ bộ).
+  \item Phân cấp địa lý: gắn nhãn cấp hành chính (country, region, province, other) cho từng dòng dữ liệu có yếu tố địa phương.
+  \item Ánh xạ địa giới hành chính: xây dựng bảng admin\_mapping ánh xạ từ 63 tỉnh/thành phố sang cơ cấu 34 tỉnh/thành phố sau sáp nhập cùng các biến thể tên gọi lịch sử/chính tả.
+\end{itemize}
+
+\subsubsection*{Uses}
+\begin{itemize}
+  \item Bộ dữ liệu được xây dựng phục vụ tạo môi trường kiểm chuẩn thực tế cho tác tử LLM suy luận định lượng trên dữ liệu thống kê.
+  \item Dữ liệu chỉ được công bố trong phạm vi kho mã nguồn GitHub của dự án.
+\end{itemize}
+
+\subsubsection*{Maintenance}
+\begin{itemize}
+  \item Bộ dữ liệu không hỗ trợ cập nhật định kỳ; phiên bản hiện tại được lưu giữ cố định trên kho mã nguồn của dự án để đảm bảo khả năng tái lập thực nghiệm.
+\end{itemize}
+
+\clearpage
+
+\subsection{Datasheet bộ câu hỏi đánh giá}
+\label{app:datasheet-2}
+
+Phần này trình bày hồ sơ dữ liệu cho bộ 430 câu hỏi phân tích định lượng có đáp số kiểm chứng độc lập.
+
+\subsubsection*{Motivation}
+\begin{itemize}
+  \item Cung cấp bộ câu hỏi -- đáp án phân tích định lượng tiếng Việt có đáp số chuẩn kiểm chứng được bằng mã thực thi độc lập, nhằm đánh giá và so sánh công bằng các phương pháp suy luận có sử dụng công cụ của LLM (Single Prompt, ReAct, Self-Consistency, Best-of-n + Verifier, MCTS-UCT) dưới cùng ngân sách token trên cơ sở dữ liệu thống kê chính thức.
+  \item Phản ánh bối cảnh số liệu cập nhật sau khi thay đổi địa giới hành chính thực tế tại Việt Nam (sáp nhập từ 63 tỉnh/thành phố sang 34 tỉnh/thành phố).
+\end{itemize}
+
+\subsubsection*{Composition}
+\begin{itemize}
+  \item Mỗi mẫu dữ liệu là một đối tượng JSON biểu diễn một bài toán phân tích thống kê tiếng Việt gồm 11 trường có cấu trúc: question\_id, question, split, category, difficulty, answer\_type, ground\_truth, unit, required\_table\_ids, reference\_code, và uses\_admin\_mapping.
+  \item Tổng cộng gồm 430 câu hỏi, chia thành 2 tập: 30 câu hỏi hiệu chỉnh tham số và 400 câu hỏi kiểm thử độc lập.
+  \item Các câu hỏi được phân bố đều theo 4 nhóm phân tích: tăng trưởng, tỷ trọng, xếp hạng và tương quan; mỗi nhóm được chia thành 3 mức độ khó: dễ (1 bước, 1 bảng), trung bình (2--3 bước, 1--2 bảng) và khó (từ 3 bước trở lên, đa bảng hoặc bắt buộc sử dụng admin\_mapping).
+  \item Đáp án thuộc 3 kiểu: giá trị số, thực thể và danh sách thực thể.
+\end{itemize}
+
+\subsubsection*{Collection Process}
+\begin{itemize}
+  \item Câu hỏi được sinh tự động theo từng nhóm phân tích, mức độ khó và bộ mẫu câu hỏi chuẩn hóa bằng kịch bản Python có thể tái lập hoàn toàn với random seed cố định.
+  \item Các mẫu câu hỏi được rà soát chéo giữa các thành viên, đồng thời kết quả đáp số được kiểm chứng thủ công ngẫu nhiên đối chiếu với tài liệu PDF/Excel gốc và điều chỉnh diễn đạt cho tự nhiên.
+\end{itemize}
+
+\subsubsection*{Uses}
+\begin{itemize}
+  \item Dùng để đánh giá và so sánh các chiến lược suy luận tại thời điểm suy diễn (Single Prompt, ReAct, Self-Consistency, Best-of-n + Verifier, MCTS-UCT) trên bài toán phân tích số liệu tiếng Việt có công cụ.
+  \item Giới hạn: Do câu hỏi được sinh từ bộ mẫu có kiểm soát, độ đa dạng cú pháp ngôn ngữ tự nhiên có thể hẹp hơn so với câu hỏi tự do ngoài thực tế; không nên sử dụng bộ dữ liệu này làm chuẩn đánh giá năng lực hội thoại mở.
+\end{itemize}
+
+\subsubsection*{Maintenance}
+\begin{itemize}
+  \item Bộ dữ liệu không hỗ trợ cập nhật định kỳ; phiên bản hiện tại được giữ cố định trên kho mã nguồn của dự án để đảm bảo tính nhất quán khi so sánh kết quả thực nghiệm.
+\end{itemize}
